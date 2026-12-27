@@ -5,6 +5,8 @@
 <p align="center"><strong>Run independent Codex desktop profiles side by side on Windows.</strong></p>
 <p align="center"><a href="README.md">简体中文</a> · English</p>
 
+<p align="center"><strong><a href="https://github.com/Arukasaeled/Co-exdoC/releases/latest/download/Co-exdoC-Windows-x64.exe">Download for Windows x64 (.exe)</a></strong> · <a href="https://github.com/Arukasaeled/Co-exdoC/releases/latest">Release notes</a></p>
+
 Keep a coding session open with one provider while a second window reviews changes with another. Co-exdoC launches the installed Codex desktop app with a separate configuration, API key, model catalog and local conversation history for each profile.
 
 ![Co-exdoC running on Windows in dark mode](docs/screenshots/dark.png)
@@ -12,6 +14,12 @@ Keep a coding session open with one provider while a second window reviews chang
 *Captured on Windows. Profile names, provider domains and process IDs are masked. The app interface is in Simplified Chinese.*
 
 ## Quick start
+
+Install the Microsoft Store version of Codex and open it once. Download [Co-exdoC-Windows-x64.exe](https://github.com/Arukasaeled/Co-exdoC/releases/latest/download/Co-exdoC-Windows-x64.exe) and double-click it. Choose **添加供应商** to create a profile or **从 CC Switch 导入** to import one. No separate Python installation, Git or CC Switch is required.
+
+The executable is unsigned. Windows may display an unknown publisher warning. Check the repository and release details before running it. To update, close the launcher and replace the EXE. Your profiles and conversations live outside the program directory.
+
+### Run from source (optional)
 
 Install the Microsoft Store version of Codex (`OpenAI.Codex`) and Python with **Tk 9**. The UI uses Tk 9's SVG support. Tested with Python 3.14.7 and Tk 9.0.4. Run these commands in PowerShell and check that the Tk version starts with 9.
 
@@ -32,7 +40,7 @@ Alternatively, extract the [ZIP archive](https://github.com/Arukasaeled/Co-exdoC
 
 ## Using the launcher
 
-- **新建实例** (`Ctrl+N`) creates a profile. Enter a name, HTTPS base URL and API key. Pick a supported model and click **启动直连** to launch.
+- **添加供应商** (`Ctrl+N`) creates a profile. Enter a name, HTTPS base URL and API key. Click **获取模型** to request the model list using the key and any extra headers. Search and select models on the left, then choose a default on the right. You can also type a model ID manually. Click **创建实例** to save and **启动直连** to launch.
 - **复制** duplicates the provider settings and starts with an empty conversation history. **编辑** changes settings for the next full launch. Save with `Ctrl+Enter`.
 - **读取会话链接** previews user messages and final answers from a local thread link. Select the text you want to transfer. No automatic sharing or history merging occurs.
 - **全部启动** staggers launches. **全部关闭** requests a normal quit for all running managed profiles, including hidden search results. You have three seconds to cancel. Save your work first.
@@ -41,7 +49,7 @@ Alternatively, extract the [ZIP archive](https://github.com/Arukasaeled/Co-exdoC
 
 ## Scope and privacy
 
-Codex sends model requests to your configured HTTPS endpoint. The launcher does not operate a forwarding server, aggregate providers or fail over. System proxies, VPNs and upstream services can still affect the connection. Your provider must support the Responses API, independent API keys and the selected model. Reasoning levels depend on provider support.
+Codex sends model requests to your configured HTTPS endpoint. The launcher does not operate a forwarding server, aggregate providers or fail over. System proxies, VPNs and upstream services can still affect the connection. Your provider must support the Responses API, independent API keys and the selected model. Models without a matching local template use a generic text profile. A listing does not guarantee Responses API compatibility or reasoning support.
 
 Profiles have separate Codex, SQLite and Electron data directories. They share Windows user permissions and filesystem access. Work in separate directories to avoid conflicting edits. Continuing an existing thread after changing the endpoint may send its history to the new provider.
 

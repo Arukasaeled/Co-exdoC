@@ -5,6 +5,8 @@
 <p align="center"><strong>在 Windows 上并排运行多个 Codex 桌面实例</strong></p>
 <p align="center">简体中文 · <a href="README.en.md">English</a> · <a href="使用说明.md">使用说明</a></p>
 
+<p align="center"><strong><a href="https://github.com/Arukasaeled/Co-exdoC/releases/latest/download/Co-exdoC-Windows-x64.exe">下载 Windows x64 免安装版（.exe）</a></strong> · <a href="https://github.com/Arukasaeled/Co-exdoC/releases/latest">版本说明</a></p>
+
 只需安装一份官方 Codex 桌面版。用 Co-exdoC 给每个窗口指定 API 地址、密钥和默认模型，分别保存会话。一个窗口可以继续写代码，另一个窗口用不同的供应商审查改动，无需反复切换全局配置。
 
 ![Co-exdoC 实机运行画面，浅色主题下的实例列表和批量操作](docs/screenshots/light.png)
@@ -13,16 +15,22 @@
 
 ## 从一个窗口开始
 
-1. **新建实例**，填写名称、HTTPS Base URL 和 API Key，选择供应商支持的默认模型。
+1. **添加供应商**，填写名称、HTTPS Base URL 和 API Key，点 **获取模型**。在左侧搜索、勾选模型，在右侧指定默认模型，再点 **创建实例**。
 2. 点击 **启动直连**。首次运行可能需要完成桌面版的引导。原版主窗口可以保持关闭。
 3. 需要第二个工作区时，点 **复制**。新实例沿用连接配置，使用空白会话库。换供应商时请填写新地址和密钥。
 4. 想让另一个实例了解之前的讨论，复制原会话的深度链接，在 **读取会话链接** 中预览并选取要带过去的文字。
 
-| 深色主题 | 新建实例 |
+| 深色主题 | 添加供应商 |
 | --- | --- |
 | [![深色主题实机截图](docs/screenshots/dark.png)](docs/screenshots/dark.png) | [![空白配置表单实机截图](docs/screenshots/new-profile.png)](docs/screenshots/new-profile.png) |
 
 ## 安装与启动
+
+**推荐使用免安装版。** 先安装 Microsoft Store 版 Codex 并打开一次。下载 [Co-exdoC-Windows-x64.exe](https://github.com/Arukasaeled/Co-exdoC/releases/latest/download/Co-exdoC-Windows-x64.exe)，双击后点「添加供应商」或「从 CC Switch 导入」。无需安装 Python、Git 或 CC Switch。
+
+此版本未做代码签名，Windows 可能提示发布者未知。请核对仓库地址和 Release 页面中的文件信息。升级时退出管理器，用新版 EXE 替换旧文件即可，本机配置与会话存放在程序目录之外。
+
+### 从源码运行（可选）
 
 需要 Windows、已安装的 Microsoft Store 版 Codex（包名 `OpenAI.Codex`），以及带 **Tk 9** 的 Python。界面使用 Tk 9 的 SVG 支持。本机验证环境为 Python 3.14.7 和 Tk 9.0.4。使用 PowerShell 运行以下命令，先确认第二行输出的 Tk 版本为 9.x。
 
@@ -50,7 +58,7 @@ py -3.14 -m venv .venv
 ## 连接与数据边界
 
 - **模型请求**由 Codex 发往所选供应商的 HTTPS 接口。Co-exdoC 不运行本地转发服务，也不做聚合或故障转移。系统代理、VPN 和供应商自己的上游仍可能影响网络路径。
-- **供应商兼容性**要求原生支持 Responses API 和独立密钥。模型列表依赖桌面版内置模板。菜单显示的推理档位（包括 Persistent）仍需供应商实际支持。
+- **供应商兼容性**要求原生支持 Responses API 和独立密钥。点击「获取模型」才会携带密钥和额外请求头访问供应商的模型列表。也可以手填模型 ID。本机没有模板的模型按通用文本模型处理。菜单显示的推理档位（包括 Persistent）仍需供应商实际支持。
 - **实例目录**通过 `CODEX_HOME`、`CODEX_SQLITE_HOME`、`CODEX_ELECTRON_USER_DATA_PATH` 和 `--user-data-dir` 分开。实例共享 Windows 用户权限和电脑上的项目文件，建议不同开发任务使用不同工作目录。
 - **配置存储**沿用 `%USERPROFILE%\.codex-direct`，旧版用户无需迁移。配置数据由 Windows 当前用户的 DPAPI 加密，密钥和额外请求头通过子进程环境交给 Codex。请勿分享数据库、进程环境、日志或未脱敏截图。
 - **会话预览**只读查找本机的提问和最终答复，不会自动向其他供应商发送内容。若在原实例上更换供应商，继续旧对话时历史内容可能随请求发送。

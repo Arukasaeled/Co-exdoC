@@ -171,14 +171,16 @@ def dialog(title,form=False):
     aside.place(x=0,y=0,relwidth=.34,relheight=1)
     button(aside,"返回实例",close_sheet,kind="quiet").pack(anchor="w",padx=px(17),pady=px(19))
     brief=tk.Frame(aside,bg=ui.BG)
-    brief.pack(fill="x",padx=px(30),pady=px(32))
-    ui.picture(brief,logo).pack(anchor="w",pady=(0,px(14)))
-    box.heading=label(brief,"实例预览" if form else "本地会话",22,ink,True)
+    brief.pack(fill="x",padx=px(26),pady=px(2 if form else 32))
+    if not form:
+        ui.picture(brief,logo).pack(anchor="w",pady=(0,px(14)))
+    box.heading=label(brief,"可选模型" if form else "本地会话",19,ink,True)
     box.heading.pack(fill="x")
     box.summary=label(brief,"" if form else "仅预览提问和最终答复。选择需要的文字，复制到目标实例即可。",13,muted,wraplength=px(218),justify="left")
     box.summary.pack(anchor="w",pady=(px(9),px(18)))
     hint="凭据由 Windows 加密保存" if form else "不会上传或自动发送会话"
     label(aside,hint,12,muted).pack(side="bottom",anchor="w",padx=px(30),pady=px(25))
+    box.aside=aside
     stage=tk.Frame(box,bg=paper)
     stage.place(relx=.34,y=0,relheight=1,relwidth=.66)
     if form:
@@ -224,7 +226,7 @@ def edit_profile(card=None,duplicate=False):
 
 def build_editor():
     import json
-    box,panel=dialog("新建实例",form=True)
+    box,panel=dialog("添加供应商",form=True)
     card=None
     old,settings,headers,models={},{},{},{}
     rev=0
@@ -249,10 +251,13 @@ def build_editor():
                        show="●" if secret else "", exportselection=False)
         w.grid(row=row,column=1,sticky="ew",ipady=px(4),pady=px(5))
         return w
-    name=field("name","实例名称")
+    name=field("name","供应商 / 实例名称")
     field("url","接口 Base URL")
-    field("key","API Key",secret=True)
+    key_field=field("key","API Key",secret=True)
+    key_field.grid_configure(padx=(0,px(115)))
+    field("header","额外请求头 JSON",secret=True)
     model=field("model","默认模型",choices=[])
+    model.configure(state="normal")
     field("extra","其他模型（逗号分隔）")
     effort=field("effort","默认推理强度",choices=[])
 
@@ -262,8 +267,6 @@ def build_editor():
         effort.configure(values=["自动"]+supported)
         if values["effort"].get() not in supported:
             values["effort"].set("自动")
-    model.bind("<<ComboboxSelected>>",levels)
-    field("header","额外请求头 JSON",secret=True)
     hint=label(panel,"",12,muted,wraplength=px(505),justify="left")
     hint.pack(fill="x")
 
@@ -271,6 +274,134 @@ def build_editor():
     error.pack(fill="x",pady=px(7))
     actions=tk.Frame(panel,bg=paper)
     actions.pack(fill="x")
+    offered=[]
+    shown=[]
+    request_id=0
+    remote=False
+    keyword=tk.StringVar(box)
+    tools=tk.Frame(box.aside,bg=ui.BG)
+    tools.pack(fill="both",expand=True,padx=px(24))
+    label(tools,"搜索模型",12,muted).pack(anchor="w")
+    search=tk.Entry(tools,textvariable=keyword,font=font(13),bg=palette["field"],fg=ink,
+                    relief="flat",bd=4,highlightthickness=1,insertbackground=accent,
+                    highlightbackground=palette["edge"],highlightcolor=accent)
+    search.pack(fill="x",pady=(px(5),px(10)),ipady=px(3))
+    line=tk.Frame(tools,bg=ui.BG)
+    line.pack(fill="both",expand=True)
+    choices=tk.Listbox(line,exportselection=False,bd=0,highlightthickness=0,activestyle="none",
+                       font=font(14),fg=ink,bg=ui.BG,selectforeground=accent,
+                       selectbackground=palette["hover"],cursor="hand2")
+    scroll=ttk.Scrollbar(line,command=choices.yview)
+    def scroll_models(first,last):
+        scroll.set(first,last)
+        if float(last)-float(first)<.999:
+            scroll.pack(side="right",fill="y",before=choices)
+        else:
+            scroll.pack_forget()
+    choices.configure(yscrollcommand=scroll_models)
+    choices.pack(side="left",fill="both",expand=True)
+    def selected_ids():
+        rest=values["extra"].get().replace("，",",").split(",")
+        return list(dict.fromkeys(s.strip() for s in [values["model"].get(),*rest] if s.strip()))
+    def show_choices(*args):
+        needle=keyword.get().strip().casefold()
+        picked=set(selected_ids())
+        shown[:]=[slug for slug in offered if needle in slug.casefold()]
+        top=choices.yview()[0]
+        choices.delete(0,"end")
+        if shown:
+            choices.insert("end",*(("☑  " if slug in picked else "☐  ")+slug for slug in shown))
+            choices.yview_moveto(top if not args else 0)
+        box.heading.configure(text=("供应商模型" if remote else "本机模型")+"  ·  "+str(len(offered)))
+        box.summary.configure(text=f"已选 {len(picked)} 个，右侧可更改默认模型")
+    def choose(event):
+        if not shown or not models:
+            return "break"
+        idx=choices.nearest(event.y) if event.type==tk.EventType.ButtonPress else choices.index("active")
+        if idx>=len(shown):
+            return "break"
+        if event.type==tk.EventType.ButtonPress:
+            bounds=choices.bbox(idx)
+            if not bounds or event.y>=bounds[1]+bounds[3]:
+                return "break"
+        slug=shown[idx]
+        picked=selected_ids()
+        if slug in picked:
+            picked.remove(slug)
+        else:
+            picked.append(slug)
+        values["model"].set(picked[0] if picked else "")
+        values["extra"].set(", ".join(picked[1:]))
+        choices.activate(idx)
+        choices.selection_set(idx)
+        choices.focus_set()
+        return "break"
+    choices.bind("<Button-1>",choose)
+    choices.bind("<space>",choose)
+    keyword.trace_add("write",show_choices)
+    def use_models(names,online):
+        nonlocal remote
+        remote=online
+        offered[:]=names
+        model.configure(values=names)
+        keyword.set("")
+    def default_changed(event):
+        slug=values["model"].get().strip()
+        picked=selected_ids()
+        if slug and prior[0] and prior[0]!=slug:
+            picked.append(prior[0])
+        values["extra"].set(", ".join(s for s in dict.fromkeys(picked) if s!=slug))
+    prior=[""]
+    def remember_default(*args):
+        prior[0]=values["model"].get().strip()
+    model.configure(postcommand=remember_default)
+    model.bind("<FocusIn>",remember_default)
+    model.bind("<<ComboboxSelected>>",default_changed)
+    def invalidate(*args):
+        nonlocal request_id
+        request_id+=1
+        fetch.set_action("获取模型",not models)
+        if remote:
+            use_models(list(models),False)
+            subtitle.configure(text="连接信息已更改，请重新获取或手动填写模型。")
+    def fetch_list():
+        nonlocal request_id
+        if not models:
+            return
+        try:
+            credentials=core.connection_fields({k:v.get().strip() for k,v in values.items()},old)
+        except json.JSONDecodeError:
+            error.configure(text="额外请求头需要 JSON 对象。")
+            return
+        except core.Problem as exc:
+            error.configure(text=str(exc))
+            return
+        request_id+=1
+        which=request_id
+        fetch.set_action("获取中",True)
+        error.configure(text="")
+        def completed(result):
+            if request_id!=which:
+                return
+            prefix,names=result
+            values["url"].set(prefix)
+            keep=[s for s in selected_ids() if s in names]
+            if not keep:
+                keep=[next((s for s in names if s in models),names[0])]
+            values["model"].set(keep[0])
+            values["extra"].set(", ".join(keep[1:]))
+            use_models(names,True)
+            fetch.set_action("获取模型")
+            subtitle.configure(text=f"获取到 {len(names)} 个模型。请确认所选模型支持 Responses。")
+        def failed(exc):
+            if request_id==which:
+                fetch.set_action("获取模型")
+                error.configure(text=friendly(exc))
+        receive(pool.submit(core.fetch_models,*credentials),completed,failed,box)
+    fetch=button(form,"获取模型",fetch_list,True,small=True)
+    fetch.grid(row=2,column=1,sticky="e")
+    for k in ("url","key","header"):
+        values[k].trace_add("write",invalidate)
     def save():
         if not models or sheet is not box:
             return
@@ -279,20 +410,12 @@ def build_editor():
             if any(c.name.casefold()==data["name"].casefold() and not(editing and c.id==card.id)
                    for c in core.read_cards()):
                 raise core.Problem("该实例名已使用，请输入其他名称。")
-            changed=old.get("url","").rstrip("/")!=data["url"].rstrip("/")
-            if changed and not data["key"]:
-                raise core.Problem("新地址需要单独填写 API Key。")
-            header={} if changed else headers
-            if data["header"]:
-                header=json.loads(data["header"])
-                if not isinstance(header,dict) or not all(isinstance(v,str) for v in header.values()):
-                    raise core.Problem("请求头应为 JSON 对象，每个值需为字符串。")
-            ids=[data["model"]]+[s.strip() for s in data["extra"].replace("，",",").split(",") if s.strip()]
+            url,key,header=core.connection_fields(data,old)
+            changed=old.get("url","").rstrip("/")!=url
+            ids=selected_ids()
             previous={m["model"]:m for m in old.get("models",[])}
             selected=[]
             for slug in dict.fromkeys(ids):
-                if slug not in models:
-                    raise core.Problem("请使用本机内置模型，名称见默认模型下拉菜单。")
                 row=dict(previous.get(slug,{"model":slug}))
                 if slug==data["model"] and data["effort"]!="自动" and row.get("reasoningLevels"):
                     row["reasoningLevels"]=list(dict.fromkeys([*row["reasoningLevels"],data["effort"]]))
@@ -302,7 +425,7 @@ def build_editor():
                 cfg.pop("model_reasoning_effort",None)
             else:
                 cfg["model_reasoning_effort"]=data["effort"]
-            record=dict(name=data["name"],url=data["url"],key=data["key"] or old.get("key",""),
+            record=dict(name=data["name"],url=url,key=key,
                         headers=header,model=data["model"],models=selected,settings=cfg,
                         websockets=old.get("websockets",False) if not changed else False)
             core.validate(record)
@@ -324,15 +447,13 @@ def build_editor():
     button(actions,"取消",close_sheet).pack(side="right",padx=px(8))
     box.save=save
 
-    def preview(*args):
-        text=values["name"].get().strip() or "新实例"
-        box.heading.configure(text=ui.fit(text,font(22,True),px(215)))
-        box.summary.configure(text=values["model"].get()+"\n\n"+("独立会话库" if not editing else "保留此实例的历史会话"))
-    values["name"].trace_add("write",preview)
-    values["model"].trace_add("write",preview)
+    values["model"].trace_add("write",levels)
+    values["model"].trace_add("write",lambda *_:show_choices())
+    values["extra"].trace_add("write",lambda *_:show_choices())
     def reset():
         nonlocal old,headers,models
         old,headers,models={},{},{}
+        use_models([],False)
         for var in values.values():
             var.set("")
         error.configure(text="")
@@ -340,9 +461,9 @@ def build_editor():
         nonlocal old,headers,models,card,settings,editing,rev
         card,old,rev=selected,data,revision
         editing=bool(card and not duplicate)
-        box.title.configure(text="编辑实例" if editing else "复制为独立实例" if duplicate else "新建实例")
+        box.title.configure(text="编辑供应商" if editing else "复制为独立实例" if duplicate else "添加供应商")
         subtitle.configure(text="完整退出此实例并重新启动后应用更改。" if editing else
-                          "沿用接口和凭据，不复制会话。" if duplicate else "支持 HTTPS 接口与原生 Responses 协议。")
+                          "沿用接口和凭据，不复制会话。" if duplicate else "填写 Base URL 和密钥后获取模型，或直接填写模型 ID。")
         settings=old.get("settings",{}).copy()
         headers=old.get("headers",{})
         hint.configure(text=(f"密钥与 {len(headers)} 个请求头留空沿用，填写 {{}} 清空请求头。更改地址需重填密钥。" if old else "无额外请求头时可留空。"))
@@ -351,12 +472,14 @@ def build_editor():
         values["extra"].set(", ".join(r["model"] for r in old.get("models",[]) if r["model"]!=old.get("model")))
         values["effort"].set(settings.get("model_reasoning_effort","自动"))
         title="保存配置" if editing else "创建实例"
+        fetch.set_action("获取模型",True)
         def ready(result):
             nonlocal models
             if old is not data:
                 return
             _,models=result
-            model.configure(values=list(models))
+            use_models(list(dict.fromkeys([*(m["model"] for m in old.get("models",[])),*models])),False)
+            fetch.set_action("获取模型")
             values["model"].set(old.get("model","gpt-6.3-astra" if "gpt-6.3-astra" in models else next(iter(models))))
             levels()
             submit.set_action(title)
@@ -577,9 +700,9 @@ def recolor(widget,colors):
         widget.configure(bg=widget.base,activebackground=widget.base)
         widget.render()
         return
-    if isinstance(widget,(tk.Frame,tk.Canvas,tk.Label,tk.Entry,tk.Text)):
+    if isinstance(widget,(tk.Frame,tk.Canvas,tk.Label,tk.Entry,tk.Text,tk.Listbox)):
         updates={}
-        for k in ("background","foreground","insertbackground","highlightbackground","highlightcolor"):
+        for k in ("background","foreground","insertbackground","highlightbackground","highlightcolor","selectbackground","selectforeground"):
             if k in widget.keys() and widget[k] in colors:
                 updates[k]=colors[widget[k]]
         if updates:
@@ -606,6 +729,8 @@ def appearance(dark):
     hwnd=ctypes.windll.user32.GetParent(win.winfo_id())
     ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd,20,ctypes.byref(value),ctypes.sizeof(value))
     style=ttk.Style(win)
+    style.configure("Vertical.TScrollbar",background=palette["edge"],troughcolor=ui.BG,
+                    bordercolor=ui.BG,lightcolor=ui.BG,darkcolor=ui.BG,arrowcolor=muted,width=px(12))
     style.configure("TCombobox",fieldbackground=palette["field"],background=paper,foreground=ink,
                     bordercolor=palette["edge"],lightcolor=paper,darkcolor=paper,arrowcolor=ink)
     style.map("TCombobox",fieldbackground=[("readonly",palette["field"])],foreground=[("readonly",ink)])
@@ -613,7 +738,7 @@ def appearance(dark):
                       ("selectForeground","white")):
         win.option_add("*TCombobox*Listbox."+key,color)
     if previous:
-        changes={previous[k]:palette[k] for k in ("paper","ink","accent","muted","alert","field","edge")}
+        changes={previous[k]:palette[k] for k in ("paper","ink","accent","muted","alert","field","edge","hover")}
         changes[background]=ui.BG
         if editor_box:
             recolor(editor_box,changes)
@@ -638,7 +763,7 @@ def tab_focus(e):
 def wheel_scroll(e):
     if sheet is None:
         home.scroll(-int(e.delta/120))
-    elif hasattr(sheet,"area") and e.widget.winfo_class()!="TCombobox":
+    elif hasattr(sheet,"area") and e.widget.winfo_class() not in ("TCombobox","Listbox"):
         sheet.area.yview_scroll(-int(e.delta/120),"units")
 
 

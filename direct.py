@@ -14,6 +14,9 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlsplit
+from urllib.request import Request, build_opener, HTTPRedirectHandler
+from urllib.error import HTTPError, URLError
+from http.client import HTTPException
 
 import psutil
 import win32crypt
@@ -81,20 +84,94 @@ def check_url(value):
     return host
 
 
+def check_connection(url, key, headers):
+    host = check_url(url)
+    if not key or key == "PROXY_MANAGED" or re.search(r"[\s\x00]",key):
+        raise Problem("请填写有效的独立 API Key。")
+    for k, v in headers.items():
+        if (not re.fullmatch(r"[-a-zA-Z0-9_]+", k) or k.lower() in
+                ("authorization","host","proxy-authorization","content-length","transfer-encoding","connection")
+                or not v or re.search(r"[\r\n\x00]", v)):
+            raise Problem("额外请求头格式不正确，不能覆盖主机、鉴权或传输字段。")
+    return host
+
+
+def connection_fields(data, old):
+    url=data["url"].rstrip("/")
+    if url.endswith(("/models","/responses")):
+        url=url.rsplit("/",1)[0]
+    changed=url!=old.get("url","").rstrip("/")
+    if changed and not data["key"]:
+        raise Problem("请为这个接口填写 API Key，更换地址后不沿用旧凭据。")
+    key=data["key"] or old.get("key","")
+    headers={} if changed else old.get("headers",{})
+    if data["header"]:
+        headers=json.loads(data["header"])
+        if not isinstance(headers,dict) or not all(isinstance(v,str) for v in headers.values()):
+            raise Problem("请求头应为 JSON 对象，每个值需为字符串。")
+    check_connection(url,key,headers)
+    return url,key,headers
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        # Provider requests can carry secret custom headers as well as a bearer token.
+        return None
+
+
+def model_id_ok(value):
+    return (isinstance(value,str) and 0<len(value)<=256 and
+            not re.search(r"[\s,，\x00-\x1f\x7f]",value) and not value.startswith("ccs-"))
+
+
+def fetch_models(url, key, headers):
+    """Read only the chosen provider's model list. Never probe a second host."""
+    check_connection(url,key,headers)
+    opener=build_opener(NoRedirect())
+    base=url.rstrip("/")
+    candidates=[base] if urlsplit(base).path else [base,base+"/v1"]
+    for prefix in candidates:
+        try:
+            req=Request(prefix+"/models",headers={"Accept":"application/json",**headers,
+                        "Authorization":"Bearer "+key},method="GET")
+            with opener.open(req,timeout=10) as response:
+                body=response.read(4*1024*1024+1)
+            if len(body)>4*1024*1024:
+                raise Problem("模型列表响应超过 4 MB。请检查接口地址。")
+            result=json.loads(body)
+        except HTTPError as exc:
+            exc.close()
+            if exc.code in (404,405) and prefix!=candidates[-1]:
+                continue
+            if exc.code in (401,403):
+                raise Problem("鉴权失败，请检查 API Key、请求头和模型列表权限。") from None
+            if 300<=exc.code<400:
+                raise Problem("接口要求重定向，未跟随。请填写最终 HTTPS 地址。") from None
+            raise Problem(f"获取模型失败（HTTP {exc.code}），请检查 Base URL 或手动添加模型。") from None
+        except (URLError,HTTPException,OSError):
+            raise Problem("无法连接供应商，请检查网络、HTTPS 证书或接口地址。") from None
+        except (ValueError,UnicodeError):
+            if prefix!=candidates[-1]:
+                continue
+            raise Problem("接口没有返回有效的 JSON 模型列表。") from None
+        entries=result.get("data",result.get("models")) if isinstance(result,dict) else result
+        if not isinstance(entries,list):
+            raise Problem("无法识别模型列表，请检查 Base URL 或手动添加模型。")
+        ids=[r.get("id") if isinstance(r,dict) else r for r in entries]
+        names=list(dict.fromkeys(m for m in ids if model_id_ok(m)))
+        if not names:
+            raise Problem("供应商没有返回可用的模型 ID。")
+        return prefix,names
+
+
 def validate(data):
-    host = check_url(data["url"])
+    host = check_connection(data["url"],data["key"],data["headers"])
     if not data["name"].strip() or len(data["name"]) > 60:
         raise Problem("请输入 1 至 60 个字符的实例名。")
-    if not data["key"] or data["key"] == "PROXY_MANAGED" or re.search(r"[\s\x00]",data["key"]):
-        raise Problem("请填写有效的独立 API Key。")
     if data["model"] not in [m["model"] for m in data["models"]]:
         raise Problem("模型列表中缺少默认模型。")
-    if any(m["model"].startswith("ccs-") for m in data["models"]):
-        raise Problem("不支持聚合模型。")
-    for k, v in data["headers"].items():
-        if (not re.fullmatch(r"[-a-zA-Z0-9_]+", k) or k.lower() in ("authorization","host","proxy-authorization")
-                or not v or re.search(r"[\r\n\x00]", v)):
-            raise Problem("额外请求头格式不正确，不能覆盖 Host 或 Authorization。")
+    if not all(model_id_ok(m["model"]) for m in data["models"]):
+        raise Problem("模型 ID 不能为空、含空格或使用 ccs- 聚合前缀。")
     return host
 
 
@@ -215,9 +292,16 @@ def catalog(exe, models):
     out = []
     for i, row in enumerate(models):
         slug = row["model"]
-        if slug not in base:
-            raise Problem("桌面版内置目录缺少此卡的模型模板，请更新 Codex。")
-        m = dict(base[slug], display_name=row.get("displayName") or slug, visibility="list",
+        template=base.get(slug)
+        if template is None:
+            # /models lists identifiers, not model capabilities. Keep the provider ID intact.
+            template=dict(slug=slug,description=slug,shell_type="unified_exec",
+                          base_instructions="You are a coding assistant.",
+                          supported_reasoning_levels=[],default_reasoning_level=None,
+                          input_modalities=["text"],support_verbosity=False,
+                          supports_reasoning_summaries=False,experimental_supported_tools=[],
+                          truncation_policy={"mode":"tokens","limit":10000})
+        m = dict(template, display_name=row.get("displayName") or slug, visibility="list",
                  supported_in_api=True, priority=i, upgrade=None, availability_nux=None)
         if row.get("contextWindow"):
             m["context_window"] = m["max_context_window"] = int(row["contextWindow"])

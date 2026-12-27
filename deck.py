@@ -197,7 +197,7 @@ class Deck(tk.Canvas):
         self.text(87,46,"Co-exdoC",25,"ink",True)
         self.button("preview",w-560,46,129,"读取会话链接",self.commands["preview"])
         self.button("import",w-426,46,167,"从 CC Switch 导入",self.commands["import"])
-        self.button("new",w-236,46,110,"新建实例",self.commands["new"],"solid",38)
+        self.button("new",w-242,46,121,"添加供应商",self.commands["new"],"solid",38)
         self.target("theme",w-93,8,62,78,self.toggle)
         self.shade=self.image(w-62,46,switch_image(round(32*self.progress)))
         self.image(26,121,ui.svg(281,39,ui.rounded(281,39,12,c["tab"],c["edge"])),"w")
@@ -266,7 +266,7 @@ class Deck(tk.Canvas):
             title={"等待中":"等待中","准备中":"启动中","运行中":"切回窗口","关闭中":"关闭中","不可用":"查看原因"}.get(stage,"启动直连")
             self.button("launch"+card.id,w-151,mid,104,title,lambda a=card:self.commands["open"](a),"tint",36,stage not in ("等待中","准备中","关闭中"))
         if not self.visible:
-            msg="没有匹配的实例" if self.query.get() else "暂无符合条件的实例" if self.data else "新建实例或从 CC Switch 导入配置"
+            msg="没有匹配的实例" if self.query.get() else "暂无符合条件的实例" if self.data else "添加供应商或从 CC Switch 导入配置"
             self.text(w/2,209+room/2,msg,14,"muted",anchor="center")
         self.image(38,h-26,ui.icon("lock",15,c["muted"]))
         self.text(55,h-26,self.message or "配置保存在本机，凭据已加密",12,"alert" if self.bad else "muted",limit=w-190)
