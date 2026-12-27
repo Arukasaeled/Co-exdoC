@@ -1,0 +1,439 @@
+"""Independent Windows Codex profiles with optional CC Switch import."""
+import uuid
+import ctypes
+import ipaddress
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import time
+import tomllib
+from contextlib import closing
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import psutil
+import win32crypt
+import pywintypes
+
+RECIPE = json.loads(Path(__file__).with_name("codex.recipe.json").read_bytes())
+# An MSIX parent can redirect LocalAppData writes to another drive. Keep
+# atomic file replacements and all Codex processes on the same physical path.
+ROOT = Path.home() / ".codex-direct" / "profiles"
+STORE = ROOT.parent / "profiles.sqlite"
+CC = Path.home() / ".cc-switch"
+DB = CC / "cc-switch.db"
+PREFIX = "CODEX_DIRECT_"
+
+
+class Problem(Exception):
+    pass
+
+
+@dataclass
+class Card:
+    id: str
+    name: str
+    model: str = ""
+    host: str = ""
+    count: int = 0
+    error: str = ""
+    revision: int = 0
+
+    @property
+    def root(self):
+        return ROOT / uuid.uuid5(uuid.NAMESPACE_URL, "cc-switch:codex:" + self.id).hex[:16]
+
+
+def app_path():
+    cmd = "[Console]::OutputEncoding=[Text.UTF8Encoding]::new(); (Get-AppxPackage -Name OpenAI.Codex).InstallLocation"
+    out = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", cmd],
+                         creationflags=subprocess.CREATE_NO_WINDOW, capture_output=True, timeout=20)
+    folder = out.stdout.decode("utf-8-sig").strip()
+    entry = RECIPE["discovery"][0]
+    exe = Path(folder) / entry["exe"]
+    if not folder or not exe.is_file() or not folder.endswith("__" + entry["packageFamily"].split("_")[-1]):
+        raise Problem("找不到官方 Windows 商店版 Codex。")
+    return exe
+
+
+def check_url(value):
+    try:
+        url = urlsplit(value)
+        host = url.hostname
+        if (url.scheme != "https" or not host or url.username is not None or url.port == 0
+                or url.query or url.fragment or "\\" in value or re.search(r"\s", value)
+                or host.rstrip(".").endswith(("localhost", ".local"))):
+            raise Problem("请填写外部 HTTPS 接口地址，不能带凭据、查询参数或片段。")
+    except ValueError:
+        raise Problem("无法解析接口地址或端口。") from None
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        if "." not in host or re.fullmatch(r"[\d.]+", host) or "%" in host:
+            raise Problem("请使用外部 HTTPS 域名。")
+    else:
+        if not address.is_global:
+            raise Problem("不能使用本地地址。")
+    return host
+
+
+def validate(data):
+    host = check_url(data["url"])
+    if not data["name"].strip() or len(data["name"]) > 60:
+        raise Problem("请输入 1 至 60 个字符的实例名。")
+    if not data["key"] or data["key"] == "PROXY_MANAGED" or re.search(r"[\s\x00]",data["key"]):
+        raise Problem("请填写有效的独立 API Key。")
+    if data["model"] not in [m["model"] for m in data["models"]]:
+        raise Problem("模型列表中缺少默认模型。")
+    if any(m["model"].startswith("ccs-") for m in data["models"]):
+        raise Problem("不支持聚合模型。")
+    for k, v in data["headers"].items():
+        if (not re.fullmatch(r"[-a-zA-Z0-9_]+", k) or k.lower() in ("authorization","host","proxy-authorization")
+                or not v or re.search(r"[\r\n\x00]", v)):
+            raise Problem("额外请求头格式不正确，不能覆盖 Host 或 Authorization。")
+    return host
+
+
+def connect():
+    STORE.parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(STORE)
+    db.execute("""CREATE TABLE IF NOT EXISTS profiles
+                  (id TEXT PRIMARY KEY, data BLOB NOT NULL, revision INTEGER NOT NULL)""")
+    return db
+
+
+def encode(data):
+    validate(data)
+    return win32crypt.CryptProtectData(json.dumps(data).encode(), "Co-exdoC", None,None,None,1)
+
+
+def decode(blob):
+    try:
+        return json.loads(win32crypt.CryptUnprotectData(blob,None,None,None,1)[1])
+    except (pywintypes.error, ValueError):
+        raise Problem("该配置无法解密，请确认使用保存配置的 Windows 账户。") from None
+
+
+def profile(ident):
+    with closing(connect()) as db:
+        row = db.execute("SELECT data, revision FROM profiles WHERE id=?", (ident,)).fetchone()
+    if not row:
+        raise Problem("找不到该实例，请刷新。")
+    return decode(row[0]), row[1]
+
+
+def save_profile(data, ident=None, revision=0):
+    blob = encode(data)
+    with closing(connect()) as db, db:
+        if ident is None:
+            ident = "local-" + uuid.uuid4().hex
+            db.execute("INSERT INTO profiles VALUES(?,?,1)", (ident,blob))
+        elif not db.execute("UPDATE profiles SET data=?,revision=revision+1 WHERE id=? AND revision=?",
+                            (blob,ident,revision)).rowcount:
+            raise Problem("配置已在其他窗口更新，请刷新后重新编辑。")
+    return ident
+
+
+def import_cc():
+    # Adapted from Codex Deck. Existing local edits always take precedence.
+    sql = """SELECT id, name, settings_config, meta FROM providers
+             WHERE app_type='codex' AND COALESCE(category,'') != 'official'
+             ORDER BY COALESCE(sort_index,999999),name"""
+    try:
+        with closing(sqlite3.connect(DB.as_uri()+"?mode=ro",uri=True)) as source:
+            rows = source.execute(sql).fetchall()
+    except sqlite3.Error:
+        raise Problem("无法读取 CC Switch 数据库。可以直接新建本地实例。") from None
+    added = skipped = 0
+    with closing(connect()) as db, db:
+        for ident, name, raw, meta in rows:
+            if db.execute("SELECT 1 FROM profiles WHERE id=?", (ident,)).fetchone():
+                continue
+            try:
+                data = json.loads(raw)
+                cfg = tomllib.loads(data["config"])
+                p = cfg["model_providers"][cfg["model_provider"]]
+                if (p.get("wire_api") != "responses" or
+                        json.loads(meta or "{}").get("apiFormat") not in (None, "openai_responses")
+                        or any(k in p for k in ("auth","aws","query_params","env_key","env_http_headers"))):
+                    raise Problem("需要特殊鉴权或协议转换。")
+                record = dict(name=name, url=p["base_url"], model=cfg["model"],
+                              key=data["auth"]["OPENAI_API_KEY"], headers=p.get("http_headers",{}),
+                              websockets=p.get("supports_websockets",False),
+                              models=data["modelCatalog"]["models"],
+                              settings={k:cfg[k] for k in ("web_search","model_reasoning_effort",
+                                        "model_context_window","model_auto_compact_token_limit") if k in cfg})
+                blob = encode(record)
+            except (Problem, ValueError, KeyError, TypeError, AttributeError):
+                skipped += 1
+                continue
+            db.execute("INSERT INTO profiles VALUES(?,?,1)",(ident,blob))
+            added += 1
+    return added, skipped
+
+
+def card_for(ident, data, revision):
+    return Card(ident,data["name"],data["model"],validate(data),len(data["models"]),revision=revision)
+
+
+def read_cards(selected=None):
+    if selected is not None:
+        data, rev = profile(selected)
+        p = dict(base_url=data["url"], http_headers=data["headers"],supports_websockets=data["websockets"])
+        return card_for(selected,data,rev), data["settings"], p, data["key"], data["models"]
+    cards = []
+    with closing(connect()) as db:
+        for ident, blob, rev in db.execute("SELECT id,data,revision FROM profiles ORDER BY rowid"):
+            try:
+                cards.append(card_for(ident,decode(blob),rev))
+            except Problem as exc:
+                cards.append(Card(ident,"不可用的配置",error=str(exc)))
+    return cards
+
+
+def clean_env():
+    return {k: v for k, v in os.environ.items()
+            if not k.upper().startswith(("CODEX_", "OPENAI_", "CC_SWITCH_")) and k != "ELECTRON_RUN_AS_NODE"}
+
+
+@lru_cache(maxsize=2)
+def templates(exe):
+    cli = exe.parent / "resources" / "codex.exe"
+    result = subprocess.run([cli, "debug", "models", "--bundled"], capture_output=True,
+                            env=clean_env(), creationflags=subprocess.CREATE_NO_WINDOW, timeout=20)
+    if result.returncode:
+        raise Problem("无法读取当前桌面版的离线模型目录。")
+    return {m["slug"]: m for m in json.loads(result.stdout)["models"]}
+
+
+def catalog(exe, models):
+    base = templates(exe)
+    out = []
+    for i, row in enumerate(models):
+        slug = row["model"]
+        if slug not in base:
+            raise Problem("桌面版内置目录缺少此卡的模型模板，请更新 Codex。")
+        m = dict(base[slug], display_name=row.get("displayName") or slug, visibility="list",
+                 supported_in_api=True, priority=i, upgrade=None, availability_nux=None)
+        if row.get("contextWindow"):
+            m["context_window"] = m["max_context_window"] = int(row["contextWindow"])
+        if row.get("inputModalities"):
+            m["input_modalities"] = row["inputModalities"]
+        if row.get("reasoningLevels"):
+            levels = {r["effort"]: r for r in m["supported_reasoning_levels"]}
+            # Older CC Switch cards omit Persistent from the effort picker.
+            # Restore it only for models that advertise it in this Codex build.
+            efforts = list(row["reasoningLevels"])
+            if "persistent" in levels and "persistent" not in efforts:
+                efforts.append("persistent")
+            m["supported_reasoning_levels"] = [
+                levels.get(k, {"effort": k, "description": k}) for k in efforts]
+            if m["default_reasoning_level"] not in efforts:
+                m["default_reasoning_level"] = efforts[0]
+        out.append(m)
+    return {"models": out}
+
+
+def config(card, cfg, p, key, folder):
+    # Allow only model settings. No proxy, command, hook or MCP settings from the main instance.
+    secrets = {PREFIX + "KEY": key}
+    top = {"model_provider": "direct", "model": card.model,
+           "model_catalog_json": str(folder / "models.json"), "cli_auth_credentials_store": "file"}
+    for k in ("web_search", "model_reasoning_effort", "model_context_window", "model_auto_compact_token_limit"):
+        if k in cfg:
+            top[k] = cfg[k]
+    provider = {"name": card.name, "wire_api": "responses", "base_url": p["base_url"],
+                "env_key": PREFIX + "KEY", "requires_openai_auth": False,
+                "supports_websockets": p.get("supports_websockets", False)}
+    headers = {}
+    for i, (k, v) in enumerate(p.get("http_headers", {}).items()):
+        headers[k] = PREFIX + "HEADER_" + str(i)
+        secrets[headers[k]] = v
+    def table(d):
+        return "".join(f"{json.dumps(k)} = {json.dumps(v, ensure_ascii=False)}\n" for k,v in d.items())
+    content = table(top) + "\n[model_providers.direct]\n" + table(provider)
+    if headers:
+        content += "\n[model_providers.direct.env_http_headers]\n" + table(headers)
+    content += '\n[shell_environment_policy]\nexclude = ["CODEX_DIRECT_*"]\n'
+    return content, secrets
+
+
+def running():
+    found = {}
+    for proc in psutil.process_iter(['name']):
+        if proc.info["name"] != RECIPE["processMatch"]["exeName"]:
+            continue
+        try:
+            args = proc.cmdline()[1:]
+            if any(arg.startswith("--type=") for arg in args):
+                continue
+            for arg in args:
+                if arg.startswith("--user-data-dir="):
+                    found[Path(arg.split("=", 1)[1])] = proc.pid
+        except psutil.NoSuchProcess:
+            continue
+        except psutil.AccessDenied:
+            raise Problem("无法识别现有窗口，请在相同 Windows 用户权限下运行。")
+    return found
+
+
+def retain_settings(path, generated):
+    if not path.exists():
+        return generated
+    old_text = path.read_text(encoding="utf-8-sig")
+    old = tomllib.loads(old_text)
+    managed = tomllib.loads(generated)
+    if any(k in old for k in ("openai_base_url", "chatgpt_base_url", "profile", "profiles", "sqlite_home")):
+        raise Problem("独立配置出现其他服务或数据目录覆盖，请检查 config.toml。")
+    if all(old.get(k) == v for k,v in managed.items()) and not any(
+            k in old and k not in managed for k in ("web_search","model_reasoning_effort","model_context_window","model_auto_compact_token_limit")):
+        return old_text
+    # Keep client-written desktop, sandbox, plugin and workspace sections when refreshing a card.
+    keep = []
+    active = False
+    for line in old_text.splitlines():
+        if line.startswith("["):
+            active = bool(re.match(r"^\[+(desktop|projects|windows|plugins|marketplaces|mcp_servers|features|notice|tui|history|permissions)[.\]]",line))
+        if active:
+            keep.append(line)
+    result = generated + "\n" + "\n".join(keep) + "\n"
+    check = tomllib.loads(result)
+    if not all(check.get(k) == v for k,v in managed.items()):
+        raise Problem("无法保留独立配置，请检查 config.toml。")
+    return result
+
+
+def prepare(entry, exe, *, activate=False):
+    card, cfg, p, key, models = entry
+    root = card.root
+    if not activate and root in running():
+        raise Problem("该实例已打开。更换配置前请先退出它。")
+    launch = RECIPE["launch"]
+    env = clean_env()
+    for var, value in launch["env"].items():
+        resolved = Path(value.rstrip("?").format(profile=root, exeDir=exe.parent))
+        if value.endswith("?") and not resolved.is_file():
+            continue
+        env[var] = str(resolved)
+    folder = Path(env["CODEX_HOME"])
+    env["CODEX_SQLITE_HOME"] = str(folder)
+    content, secrets = config(card, cfg, p, key, folder)
+    env.update(secrets)
+    args = [str(exe), *[arg.format(profile=root) for arg in launch["args"]]]
+    if activate:
+        if root not in running() or tomllib.loads((folder/"config.toml").read_text(encoding="utf-8"))["model_providers"] != tomllib.loads(content)["model_providers"]:
+            raise Problem("供应商已变更或实例已退出，请从托盘彻底退出对应实例并刷新。")
+        return args, env
+    model_data = catalog(exe, models)
+    for path in (folder, Path(env["CODEX_ELECTRON_USER_DATA_PATH"])):
+        if not path.resolve().is_relative_to(ROOT.resolve()):
+            raise Problem("配置目录指向了实例外部。")
+        path.mkdir(exist_ok=True, parents=True)
+    if (folder / 'auth.json').exists():
+        raise Problem("该独立目录已有登录凭据。为避免混用，已停止启动。")
+    content = retain_settings(folder / "config.toml", content)
+    for filename, body in (("models.json", json.dumps(model_data, ensure_ascii=False)), ("config.toml", content)):
+        path = folder / filename
+        tmp = path.with_suffix(".new")
+        tmp.write_text(body, encoding="utf-8")
+        tmp.replace(path)
+    return args, env
+
+
+def launch(entry, exe, *, activate=False):
+    # Adapted from AI Multi-Instance's launch_profile.
+    args, env = prepare(entry, exe, activate=activate)
+    return subprocess.Popen(args, env=env, cwd=entry[0].root, close_fds=True,
+                            creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def quit_instance(card, pid):
+    """Request a normal quit for this profile only, including when hidden in the tray."""
+    import win32gui
+    import win32process
+    import win32con
+
+    current = running().get(card.root)
+    if not current:
+        return
+    if current != pid:
+        raise Problem("实例已重新启动，为避免误关，已跳过。")
+    try:
+        proc = psutil.Process(pid)
+        windows = []
+        def visit(hwnd, _):
+            if (win32process.GetWindowThreadProcessId(hwnd)[1] == pid
+                    and win32gui.GetClassName(hwnd) == "Chrome_WidgetWin_1"
+                    and win32gui.GetWindowText(hwnd)):
+                x, y, right, bottom = win32gui.GetWindowRect(hwnd)
+                windows.append((win32gui.IsWindowVisible(hwnd), (right-x)*(bottom-y), hwnd))
+            return True
+        def visible_window():
+            windows.clear()
+            win32gui.EnumWindows(visit, None)
+            visible = [w for w in windows if w[0]]
+            return max(visible)[2] if visible else None
+
+        hwnd = visible_window()
+        if not hwnd and proc.is_running():
+            # Electron must reopen its own hidden window to enable the File menu.
+            entry = read_cards(card.id)
+            if not proc.is_running():
+                return
+            launch(entry, Path(proc.exe()), activate=True)
+            deadline = time.monotonic()+6
+            while not hwnd and time.monotonic()<deadline and proc.is_running():
+                time.sleep(.15)
+                hwnd = visible_window()
+        if not proc.is_running():
+            return
+        if not hwnd:
+            raise Problem("未找到实例窗口，请先切回窗口再关闭。")
+        if win32gui.IsIconic(hwnd):
+            win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+        # Electron may suspend menu updates when another instance fully covers the window.
+        win32gui.SetWindowPos(hwnd,win32con.HWND_TOP,0,0,0,0,
+                              win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_NOACTIVATE)
+        helper = Path(__file__).with_name("quit-instance.ps1")
+        cmd = ["powershell.exe","-NoProfile","-NonInteractive","-File",str(helper),str(pid),str(hwnd)]
+        try:
+            result = subprocess.run(cmd, creationflags=subprocess.CREATE_NO_WINDOW,
+                                    capture_output=True, timeout=18)
+        except subprocess.TimeoutExpired:
+            if proc.is_running():
+                raise Problem("退出请求超时，请查看实例窗口。") from None
+            return
+        if result.returncode == 3 and proc.is_running():
+            raise Problem("退出菜单尚未加载，请等窗口就绪后再关闭。")
+        if result.returncode and proc.is_running():
+            raise Problem("未能调用退出菜单，请切回窗口检查或按 Ctrl+Q。")
+        proc.wait(timeout=7)
+    except psutil.NoSuchProcess:
+        return
+    except psutil.TimeoutExpired:
+        raise Problem("实例仍在运行，请切回窗口检查退出提示。") from None
+
+
+def focus(pid):
+    user = ctypes.windll.user32
+    focused = False
+    @ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+    def visit(hwnd, _):
+        nonlocal focused
+        owner = ctypes.c_ulong()
+        handle = ctypes.c_void_p(hwnd)
+        user.GetWindowThreadProcessId(handle, ctypes.byref(owner))
+        if owner.value == pid and user.IsWindowVisible(handle) and user.GetWindowTextLengthW(handle):
+            if user.IsIconic(handle):
+                user.ShowWindow(handle, 9)
+            user.SetForegroundWindow(handle)
+            focused = True
+            return False
+        return True
+    user.EnumWindows(visit, 0)
+    return focused

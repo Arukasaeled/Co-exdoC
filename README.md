@@ -1,0 +1,66 @@
+<p align="center"><img src="docs/logo.png" width="96" alt="Co-exdoC 镜像图标"></p>
+
+<h1 align="center">Co-exdoC</h1>
+
+<p align="center"><strong>在 Windows 上并排运行多个 Codex 桌面实例</strong></p>
+<p align="center">简体中文 · <a href="README.en.md">English</a> · <a href="使用说明.md">使用说明</a></p>
+
+只需安装一份官方 Codex 桌面版。用 Co-exdoC 给每个窗口指定 API 地址、密钥和默认模型，分别保存会话。一个窗口可以继续写代码，另一个窗口用不同的供应商审查改动，无需反复切换全局配置。
+
+![Co-exdoC 实机运行画面，浅色主题下的实例列表和批量操作](docs/screenshots/light.png)
+
+*Windows 实机截图。实例名称、供应商域名和进程号已遮盖。*
+
+## 从一个窗口开始
+
+1. **新建实例**，填写名称、HTTPS Base URL 和 API Key，选择供应商支持的默认模型。
+2. 点击 **启动直连**。首次运行可能需要完成桌面版的引导。原版主窗口可以保持关闭。
+3. 需要第二个工作区时，点 **复制**。新实例沿用连接配置，使用空白会话库。换供应商时请填写新地址和密钥。
+4. 想让另一个实例了解之前的讨论，复制原会话的深度链接，在 **读取会话链接** 中预览并选取要带过去的文字。
+
+| 深色主题 | 新建实例 |
+| --- | --- |
+| [![深色主题实机截图](docs/screenshots/dark.png)](docs/screenshots/dark.png) | [![空白配置表单实机截图](docs/screenshots/new-profile.png)](docs/screenshots/new-profile.png) |
+
+## 安装与启动
+
+需要 Windows、已安装的 Microsoft Store 版 Codex（包名 `OpenAI.Codex`），以及带 **Tk 9** 的 Python。界面使用 Tk 9 的 SVG 支持。本机验证环境为 Python 3.14.7 和 Tk 9.0.4。使用 PowerShell 运行以下命令，先确认第二行输出的 Tk 版本为 9.x。
+
+```powershell
+git clone https://github.com/Arukasaeled/Co-exdoC.git
+py -3.14 -c "import tkinter as t; print(t.TkVersion)"
+cd Co-exdoC
+py -3.14 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\Co-exdoC.cmd
+```
+
+也可以直接下载 [项目 ZIP](https://github.com/Arukasaeled/Co-exdoC/archive/refs/heads/main.zip)，解压后在项目目录创建虚拟环境并安装依赖。之后双击 `Co-exdoC.cmd` 即可。
+
+## 日常操作
+
+| 操作 | 用法 |
+| --- | --- |
+| 搜索与筛选 | 按 `Ctrl+K` 搜索实例名、模型或域名，按运行状态筛选 |
+| 新建与编辑 | `Ctrl+N` 新建，`Ctrl+Enter` 保存。运行中的实例完全退出并重新启动后会应用新配置 |
+| 批量管理 | 依次启动多个实例，或一次请求全部退出。全部关闭有 3 秒撤销时间，包含筛选隐藏的实例 |
+| 切换主题 | 点击或拖动右上角舷窗，或按 `Ctrl+T`。下次启动沿用上次选择 |
+| 可选导入 | 只读导入 CC Switch 中兼容的 Codex 卡片，保留已有的本地编辑。日常运行无需打开 CC Switch |
+
+## 连接与数据边界
+
+- **模型请求**由 Codex 发往所选供应商的 HTTPS 接口。Co-exdoC 不运行本地转发服务，也不做聚合或故障转移。系统代理、VPN 和供应商自己的上游仍可能影响网络路径。
+- **供应商兼容性**要求原生支持 Responses API 和独立密钥。模型列表依赖桌面版内置模板。菜单显示的推理档位（包括 Persistent）仍需供应商实际支持。
+- **实例目录**通过 `CODEX_HOME`、`CODEX_SQLITE_HOME`、`CODEX_ELECTRON_USER_DATA_PATH` 和 `--user-data-dir` 分开。实例共享 Windows 用户权限和电脑上的项目文件，建议不同开发任务使用不同工作目录。
+- **配置存储**沿用 `%USERPROFILE%\.codex-direct`，旧版用户无需迁移。配置数据由 Windows 当前用户的 DPAPI 加密，密钥和额外请求头通过子进程环境交给 Codex。请勿分享数据库、进程环境、日志或未脱敏截图。
+- **会话预览**只读查找本机的提问和最终答复，不会自动向其他供应商发送内容。若在原实例上更换供应商，继续旧对话时历史内容可能随请求发送。
+
+## 使用提示
+
+Co-exdoC 是独立的社区项目，与 OpenAI 无隶属关系。官方客户端更新可能改变启动参数、菜单和数据库格式。更新后请先检查实例和模型是否匹配。关闭功能调用客户端自己的退出菜单，遇到确认提示需要在相应窗口处理。
+
+更多操作见[详细使用说明](使用说明.md)。反馈问题时请附 Windows、Codex 和 Python 版本，隐藏 API 地址、密钥、自定义名称以及私人会话内容。
+
+## 致谢
+
+启动配方来自 [InstanceDeck](https://github.com/tanzir71/instancedeck)，进程启动和导入逻辑参考并改编自 [AI Multi-Instance](https://github.com/Zoltak-Dev/ai-multi-instance) 与 [Codex Deck](https://github.com/Kingsman-Key/codex-deck)。交互设计参考 [LeiBox](https://leibox.pantoria.cn/)。第三方代码的许可和署名见 [THIRD_PARTY.txt](THIRD_PARTY.txt)。

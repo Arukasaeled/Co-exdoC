@@ -1,0 +1,3 @@
+Pillow>=11
+psutil>=6
+pywin32>=308
