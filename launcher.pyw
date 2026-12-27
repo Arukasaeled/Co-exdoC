@@ -7,6 +7,7 @@ from tkinter import messagebox
 from concurrent.futures import ThreadPoolExecutor
 
 import direct as core
+from parameters import Parameters
 import frost
 from deck import Deck, initial_theme, LIGHT, DARK
 from tkinter import ttk
@@ -42,6 +43,7 @@ launch_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="start")
 rows = {}
 pending = set()
 closing = set()
+needs_restart = {}
 exit_timer = None
 queue = []
 active = {}
@@ -99,8 +101,10 @@ def update_rows():
     data=[]
     for index,card in enumerate(rows.values()):
         pid=active.get(card.root)
+        if needs_restart.get(card.root)!=pid:
+            needs_restart.pop(card.root,None)
         stage=("关闭中" if card.id in closing else "准备中" if card.id in pending else "等待中" if card in queue else
-               "不可用" if card.error else "运行中" if pid else "未启动")
+               "不可用" if card.error else "待重启" if pid and card.root in needs_restart else "运行中" if pid else "未启动")
         data.append((card,index,pid,stage))
     exit_title="撤销关闭" if exit_timer else "关闭中" if closing else "全部关闭"
     home.update_data(data,bool(queue),not (closing or exit_timer) and any(row[-1]=="未启动" for row in data),
@@ -147,11 +151,14 @@ def import_cards():
 
 sheet=None
 
-def close_sheet():
+def close_sheet(saved=False):
     global sheet
     if sheet is None:
         return
     previous=sheet
+    if previous is editor_box and not saved and previous.dirty():
+        if not messagebox.askokcancel("放弃更改","有未保存的设置。确定放弃并返回实例列表？",parent=win):
+            return
     sheet=None
     home.focus_set()
     if previous is editor_box:
@@ -234,8 +241,20 @@ def build_editor():
     subtitle=label(panel,"",12,muted)
     subtitle.pack(fill="x")
 
-    form=tk.Frame(panel,bg=paper)
-    form.pack(fill="x",pady=px(10))
+    def make_default(slug):
+        if slug in selected_ids():
+            select_models([slug]+[s for s in selected_ids() if s!=slug])
+            tuning.mark_default()
+    tuning=Parameters(box,panel,label,make_default)
+    box.tuning=tuning
+    connection_tip=tk.StringVar(box)
+    def show_tip(*args):
+        tips=(connection_tip.get(),"每个模型可单独调整。切换模型会保留本次编辑，最后统一保存。",
+              "这里的默认值适用于整个实例，模型单独设置的上下文优先。")
+        subtitle.configure(text=tips[tuning.book.index("current")])
+    tuning.book.bind("<<NotebookTabChanged>>",show_tip,add="+")
+    connection_tip.trace_add("write",show_tip)
+    form=tuning.base
     form.columnconfigure(1,weight=1)
     values={}
     def field(key,caption,initial="",choices=None,secret=False):
@@ -259,16 +278,8 @@ def build_editor():
     model=field("model","默认模型",choices=[])
     model.configure(state="normal")
     field("extra","其他模型（逗号分隔）")
-    effort=field("effort","默认推理强度",choices=[])
-
-    def levels(*args):
-        current=values["model"].get()
-        supported=[r["effort"] for r in models.get(current,{}).get("supported_reasoning_levels",[])]
-        effort.configure(values=["自动"]+supported)
-        if values["effort"].get() not in supported:
-            values["effort"].set("自动")
-    hint=label(panel,"",12,muted,wraplength=px(505),justify="left")
-    hint.pack(fill="x")
+    hint=label(form,"",12,muted,wraplength=px(505),justify="left")
+    hint.grid(row=6,column=0,columnspan=2,sticky="w",pady=px(5))
 
     error=label(panel,"",12,palette["alert"],wraplength=px(505),justify="left")
     error.pack(fill="x",pady=px(7))
@@ -303,6 +314,18 @@ def build_editor():
     def selected_ids():
         rest=values["extra"].get().replace("，",",").split(",")
         return list(dict.fromkeys(s.strip() for s in [values["model"].get(),*rest] if s.strip()))
+    def select_models(ids):
+        values["model"].set(ids[0] if ids else "")
+        values["extra"].set(", ".join(ids[1:]))
+        tuning.update_ids(ids)
+    def selection_changed(*args):
+        if not getattr(box,"sync_job",None):
+            def sync():
+                box.sync_job=None
+                if sheet is box and models:
+                    tuning.update_ids(selected_ids())
+                    show_choices()
+            box.sync_job=box.after_idle(sync)
     def show_choices(*args):
         needle=keyword.get().strip().casefold()
         picked=set(selected_ids())
@@ -313,7 +336,7 @@ def build_editor():
             choices.insert("end",*(("☑  " if slug in picked else "☐  ")+slug for slug in shown))
             choices.yview_moveto(top if not args else 0)
         box.heading.configure(text=("供应商模型" if remote else "本机模型")+"  ·  "+str(len(offered)))
-        box.summary.configure(text=f"已选 {len(picked)} 个，右侧可更改默认模型")
+        box.summary.configure(text=f"已选 {len(picked)} 个 · 勾选启用，点名称调参数")
     def choose(event):
         if not shown or not models:
             return "break"
@@ -326,12 +349,15 @@ def build_editor():
                 return "break"
         slug=shown[idx]
         picked=selected_ids()
-        if slug in picked:
+        configure=event.type==tk.EventType.ButtonPress and event.x>px(26)
+        if slug in picked and not configure:
             picked.remove(slug)
-        else:
+        elif slug not in picked:
             picked.append(slug)
-        values["model"].set(picked[0] if picked else "")
-        values["extra"].set(", ".join(picked[1:]))
+        select_models(picked)
+        if configure:
+            tuning.switch(slug)
+            tuning.book.select(1)
         choices.activate(idx)
         choices.selection_set(idx)
         choices.focus_set()
@@ -363,7 +389,7 @@ def build_editor():
         fetch.set_action("获取模型",not models)
         if remote:
             use_models(list(models),False)
-            subtitle.configure(text="连接信息已更改，请重新获取或手动填写模型。")
+            connection_tip.set("连接信息已更改，请重新获取或手动填写模型。")
     def fetch_list():
         nonlocal request_id
         if not models:
@@ -385,14 +411,15 @@ def build_editor():
                 return
             prefix,names=result
             values["url"].set(prefix)
-            keep=[s for s in selected_ids() if s in names]
+            preserve=bool(old) or snapshot()[1]!=box.saved_state[1]
+            keep=[s for s in selected_ids() if s in names or preserve]
             if not keep:
                 keep=[next((s for s in names if s in models),names[0])]
-            values["model"].set(keep[0])
-            values["extra"].set(", ".join(keep[1:]))
-            use_models(names,True)
+            select_models(keep)
+            missing=[s for s in keep if s not in names]
+            use_models(names+missing,True)
             fetch.set_action("获取模型")
-            subtitle.configure(text=f"获取到 {len(names)} 个模型。请确认所选模型支持 Responses。")
+            connection_tip.set(f"获取到 {len(names)} 个模型。"+(f"保留 {len(missing)} 个未返回的已选模型，请核对。" if missing else "请确认所选模型支持 Responses。"))
         def failed(exc):
             if request_id==which:
                 fetch.set_action("获取模型")
@@ -406,53 +433,69 @@ def build_editor():
         if not models or sheet is not box:
             return
         data={k:v.get().strip() for k,v in values.items()}
+        if not data["name"] or not data["model"]:
+            tuning.book.select(0)
+            (name if not data["name"] else model).focus_set()
+            error.configure(text="请输入供应商名称。" if not data["name"] else "请选择或输入默认模型。")
+            return
         try:
             if any(c.name.casefold()==data["name"].casefold() and not(editing and c.id==card.id)
                    for c in core.read_cards()):
                 raise core.Problem("该实例名已使用，请输入其他名称。")
-            url,key,header=core.connection_fields(data,old)
+            try:
+                url,key,header=core.connection_fields(data,old)
+            except (core.Problem,json.JSONDecodeError):
+                tuning.book.select(0)
+                raise
             changed=old.get("url","").rstrip("/")!=url
             ids=selected_ids()
-            previous={m["model"]:m for m in old.get("models",[])}
-            selected=[]
-            for slug in dict.fromkeys(ids):
-                row=dict(previous.get(slug,{"model":slug}))
-                if slug==data["model"] and data["effort"]!="自动" and row.get("reasoningLevels"):
-                    row["reasoningLevels"]=list(dict.fromkeys([*row["reasoningLevels"],data["effort"]]))
-                selected.append(row)
-            cfg=settings.copy()
-            if data["effort"]=="自动":
-                cfg.pop("model_reasoning_effort",None)
-            else:
-                cfg["model_reasoning_effort"]=data["effort"]
+            if not ids or not data["model"]:
+                tuning.book.select(0)
+                raise core.Problem("请先选择一个默认模型。")
+            selected,cfg,transport,websockets=tuning.result(ids,settings)
             record=dict(name=data["name"],url=url,key=key,
                         headers=header,model=data["model"],models=selected,settings=cfg,
-                        websockets=old.get("websockets",False) if not changed else False)
+                        transport=transport,websockets=websockets)
             core.validate(record)
             if editing and changed and not messagebox.askokcancel("更改接口",
                 "此实例保留原会话。继续旧对话时，新供应商可能收到历史内容。如需隔离，请取消并复制实例。",parent=box):
                 return
             core.save_profile(record,card.id if editing else None,rev)
+            if editing and card.root in active:
+                needs_restart[card.root]=active[card.root]
         except json.JSONDecodeError:
             error.configure(text="请求头 JSON 格式不正确。")
             return
         except Exception as exc:
             error.configure(text=friendly(exc))
             return
-        close_sheet()
+        close_sheet(saved=True)
         refresh()
-        status("本地配置已保存。正在运行的实例需按 Ctrl+Q 完整退出，再启动才会应用更改。" if editing else "已创建独立实例。点击「启动直连」即可打开。")
+        status(("已保存。请先保存工作，再关闭并重新启动此实例。" if card.root in active else "已保存，下次启动时应用。") if editing else "已创建独立实例。点击「启动直连」即可打开。")
     submit=button(actions,"保存配置",save,True)
     submit.pack(side="right")
     button(actions,"取消",close_sheet).pack(side="right",padx=px(8))
     box.save=save
 
-    values["model"].trace_add("write",levels)
-    values["model"].trace_add("write",lambda *_:show_choices())
-    values["extra"].trace_add("write",lambda *_:show_choices())
+    values["model"].trace_add("write",selection_changed)
+    values["extra"].trace_add("write",selection_changed)
+    def snapshot():
+        data={k:v.get() for k,v in values.items() if k not in ("key","header")}
+        if not models:
+            return data,None
+        ids=selected_ids()
+        try:
+            params=tuning.result(ids,settings) if ids else None
+        except core.Problem:
+            params="invalid"
+        return data,params
+    def dirty():
+        return bool(values["key"].get() or values["header"].get() or snapshot()!=box.saved_state)
+    box.dirty=dirty
     def reset():
         nonlocal old,headers,models
         old,headers,models={},{},{}
+        tuning.load({},{})
         use_models([],False)
         for var in values.values():
             var.set("")
@@ -462,7 +505,7 @@ def build_editor():
         card,old,rev=selected,data,revision
         editing=bool(card and not duplicate)
         box.title.configure(text="编辑供应商" if editing else "复制为独立实例" if duplicate else "添加供应商")
-        subtitle.configure(text="完整退出此实例并重新启动后应用更改。" if editing else
+        connection_tip.set("完整退出此实例并重新启动后应用更改。" if editing else
                           "沿用接口和凭据，不复制会话。" if duplicate else "填写 Base URL 和密钥后获取模型，或直接填写模型 ID。")
         settings=old.get("settings",{}).copy()
         headers=old.get("headers",{})
@@ -470,18 +513,21 @@ def build_editor():
         values["name"].set(old.get("name","")+(" 副本" if duplicate else ""))
         values["url"].set(old.get("url","https://"))
         values["extra"].set(", ".join(r["model"] for r in old.get("models",[]) if r["model"]!=old.get("model")))
-        values["effort"].set(settings.get("model_reasoning_effort","自动"))
         title="保存配置" if editing else "创建实例"
+        box.saved_state=snapshot()
         fetch.set_action("获取模型",True)
         def ready(result):
             nonlocal models
             if old is not data:
                 return
+            original=box.saved_state[0]
             _,models=result
+            tuning.load(old,models)
             use_models(list(dict.fromkeys([*(m["model"] for m in old.get("models",[])),*models])),False)
             fetch.set_action("获取模型")
             values["model"].set(old.get("model","gpt-6.3-astra" if "gpt-6.3-astra" in models else next(iter(models))))
-            levels()
+            tuning.update_ids(selected_ids())
+            box.saved_state=({**original,"model":values["model"].get()},snapshot()[1])
             submit.set_action(title)
         def failed(exc):
             if old is data:
@@ -729,6 +775,28 @@ def appearance(dark):
     hwnd=ctypes.windll.user32.GetParent(win.winfo_id())
     ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd,20,ctypes.byref(value),ctypes.sizeof(value))
     style=ttk.Style(win)
+    style.layout("Settings.TNotebook",[("null",{"sticky":"nswe"})])
+    element="DarkSelector" if dark else "LightSelector"
+    if element not in style.element_names():
+        def tile(color):
+            return ui.svg(76,33,ui.rounded(76,33,9,color))
+        images=(tile(ui.BG),tile("#4358ce"),tile(palette["hover"]))
+        setattr(win,element,images)
+        style.element_create(element,"image",images[0],("selected",images[1]),("active",images[2]),
+                             border=px(10),sticky="nswe")
+    style.layout("Settings.TNotebook.Tab",[(element,{"sticky":"nswe","children":[
+        ("Notebook.padding",{"sticky":"nswe","children":[("Notebook.focus",{"children":[
+            ("Notebook.label",{"sticky":"nswe"})]})]})]})])
+    style.configure("Settings.TNotebook",background=paper,borderwidth=0,tabmargins=0)
+    style.configure("Settings.TNotebook.Tab",font=font(13,True),padding=(px(18),px(3)),expand=0,
+                    background=ui.BG,foreground=muted)
+    style.map("Settings.TNotebook.Tab",expand=[("selected",0)],padding=[("selected",(px(18),px(3)))],
+              foreground=[("selected","#ffffff")])
+    style.configure("Settings.TEntry",fieldbackground=palette["field"],foreground=ink,insertcolor=ink,
+                    bordercolor=palette["edge"],lightcolor=palette["field"],darkcolor=palette["field"],padding=px(3))
+    style.configure("Settings.TCheckbutton",background=paper,foreground=ink,font=font(12),
+                    indicatorbackground=palette["field"],indicatorforeground=accent)
+    style.map("Settings.TCheckbutton",background=[("active",palette["hover"])])
     style.configure("Vertical.TScrollbar",background=palette["edge"],troughcolor=ui.BG,
                     bordercolor=ui.BG,lightcolor=ui.BG,darkcolor=ui.BG,arrowcolor=muted,width=px(12))
     style.configure("TCombobox",fieldbackground=palette["field"],background=paper,foreground=ink,
@@ -788,6 +856,9 @@ win.bind("<F5>",lambda e:refresh(True))
 win.bind("<Control-k>",lambda e:home.focus_search() if not sheet else None)
 win.bind("<Control-n>",lambda e:edit_profile() if not sheet else None)
 win.bind("<Control-t>",lambda e:home.toggle() if not sheet else None)
+for index in range(3):
+    win.bind(f"<Control-Key-{index+1}>",lambda e,n=index:editor_box.tuning.book.select(n)
+             if sheet and sheet is editor_box and editor_box.tuning.book.tab(n,"state")=="normal" else None)
 
 # Do not expose partly painted child windows while Windows creates their handles.
 def first_frame():

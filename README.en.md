@@ -47,6 +47,18 @@ Alternatively, extract the [ZIP archive](https://github.com/Arukasaeled/Co-exdoC
 - Search with `Ctrl+K`, refresh with `F5`, or drag the window shade to change themes with the mouse. `Ctrl+T` also toggles the theme.
 - **从 CC Switch 导入** is an optional read-only import. Existing local records are preserved. Neither CC Switch nor the default Codex window needs to stay open.
 
+## Model and profile settings
+
+Click a checkbox to include a model. Click its name to edit the display name, context size, input types, Fast menu visibility and reasoning levels. Select **设为默认** to use it at launch. Switch models without losing drafts, then save everything at once.
+
+| Model settings | Profile defaults |
+| --- | --- |
+| [![Individual model overrides](docs/screenshots/model-settings.png)](docs/screenshots/model-settings.png) | [![Profile defaults and transport settings](docs/screenshots/instance-settings.png)](docs/screenshots/instance-settings.png) |
+
+An explicit model window overrides the profile window. Leave both blank to inherit the client template. Keep the auto-compaction threshold below the smallest active context window. The profile also controls web search, verbosity, WebSocket support, stream idle timeouts and retries. Retries stay with the same provider. Showing Fast in the menu does not activate it. Using it may incur additional charges.
+
+Use **Ctrl+1 / 2 / 3** in the editor to switch sections. A **待重启** badge means the running profile needs a full quit and relaunch to apply edits.
+
 ## Scope and privacy
 
 Codex sends model requests to your configured HTTPS endpoint. The launcher does not operate a forwarding server, aggregate providers or fail over. System proxies, VPNs and upstream services can still affect the connection. Your provider must support the Responses API, independent API keys and the selected model. Models without a matching local template use a generic text profile. A listing does not guarantee Responses API compatibility or reasoning support.

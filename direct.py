@@ -30,6 +30,9 @@ STORE = ROOT.parent / "profiles.sqlite"
 CC = Path.home() / ".cc-switch"
 DB = CC / "cc-switch.db"
 PREFIX = "CODEX_DIRECT_"
+TOP_SETTINGS = ("web_search", "model_reasoning_effort", "model_context_window",
+                "model_auto_compact_token_limit", "model_verbosity")
+TRANSPORT = ("request_max_retries", "stream_max_retries", "stream_idle_timeout_ms")
 
 
 class Problem(Exception):
@@ -242,8 +245,8 @@ def import_cc():
                               key=data["auth"]["OPENAI_API_KEY"], headers=p.get("http_headers",{}),
                               websockets=p.get("supports_websockets",False),
                               models=data["modelCatalog"]["models"],
-                              settings={k:cfg[k] for k in ("web_search","model_reasoning_effort",
-                                        "model_context_window","model_auto_compact_token_limit") if k in cfg})
+                              transport={k:p[k] for k in TRANSPORT if k in p},
+                              settings={k:cfg[k] for k in TOP_SETTINGS if k in cfg})
                 blob = encode(record)
             except (Problem, ValueError, KeyError, TypeError, AttributeError):
                 skipped += 1
@@ -261,6 +264,7 @@ def read_cards(selected=None):
     if selected is not None:
         data, rev = profile(selected)
         p = dict(base_url=data["url"], http_headers=data["headers"],supports_websockets=data["websockets"])
+        p.update({k:v for k,v in data.get("transport",{}).items() if k in TRANSPORT})
         return card_for(selected,data,rev), data["settings"], p, data["key"], data["models"]
     cards = []
     with closing(connect()) as db:
@@ -287,7 +291,17 @@ def templates(exe):
     return {m["slug"]: m for m in json.loads(result.stdout)["models"]}
 
 
-def catalog(exe, models):
+def effort_levels(row, template):
+    native = [level["effort"] for level in template.get("supported_reasoning_levels",[])]
+    if "allowedEfforts" in row:
+        return list(row["allowedEfforts"])
+    levels = list(row.get("reasoningLevels") or native)
+    if "persistent" in native and "persistent" not in levels:
+        levels.append("persistent")
+    return levels
+
+
+def catalog(exe, models, default_window=None):
     base = templates(exe)
     out = []
     for i, row in enumerate(models):
@@ -303,21 +317,26 @@ def catalog(exe, models):
                           truncation_policy={"mode":"tokens","limit":10000})
         m = dict(template, display_name=row.get("displayName") or slug, visibility="list",
                  supported_in_api=True, priority=i, upgrade=None, availability_nux=None)
-        if row.get("contextWindow"):
-            m["context_window"] = m["max_context_window"] = int(row["contextWindow"])
+        window = row.get("contextWindow") or default_window
+        if window:
+            m["context_window"] = m["max_context_window"] = int(window)
         if row.get("inputModalities"):
             m["input_modalities"] = row["inputModalities"]
-        if row.get("reasoningLevels"):
+        if row.get("fast") is False:
+            m["additional_speed_tiers"] = []
+            m["service_tiers"] = [tier for tier in m.get("service_tiers",[]) if tier["id"]!="priority"]
+        if row.get("fast") is True and not m.get("service_tiers"):
+            m["additional_speed_tiers"] = ["fast"]
+            m["service_tiers"] = [{"id":"priority","name":"Fast","description":"Priority processing"}]
+        if "allowedEfforts" in row or row.get("reasoningLevels"):
             levels = {r["effort"]: r for r in m["supported_reasoning_levels"]}
-            # Older CC Switch cards omit Persistent from the effort picker.
-            # Restore it only for models that advertise it in this Codex build.
-            efforts = list(row["reasoningLevels"])
-            if "persistent" in levels and "persistent" not in efforts:
-                efforts.append("persistent")
+            efforts = effort_levels(row,template)
             m["supported_reasoning_levels"] = [
                 levels.get(k, {"effort": k, "description": k}) for k in efforts]
             if m["default_reasoning_level"] not in efforts:
-                m["default_reasoning_level"] = efforts[0]
+                m["default_reasoning_level"] = efforts[0] if efforts else None
+        if row.get("defaultEffort") in [r["effort"] for r in m["supported_reasoning_levels"]]:
+            m["default_reasoning_level"]=row["defaultEffort"]
         out.append(m)
     return {"models": out}
 
@@ -327,12 +346,13 @@ def config(card, cfg, p, key, folder):
     secrets = {PREFIX + "KEY": key}
     top = {"model_provider": "direct", "model": card.model,
            "model_catalog_json": str(folder / "models.json"), "cli_auth_credentials_store": "file"}
-    for k in ("web_search", "model_reasoning_effort", "model_context_window", "model_auto_compact_token_limit"):
+    for k in TOP_SETTINGS:
         if k in cfg:
             top[k] = cfg[k]
     provider = {"name": card.name, "wire_api": "responses", "base_url": p["base_url"],
                 "env_key": PREFIX + "KEY", "requires_openai_auth": False,
                 "supports_websockets": p.get("supports_websockets", False)}
+    provider.update({k:p[k] for k in TRANSPORT if k in p})
     headers = {}
     for i, (k, v) in enumerate(p.get("http_headers", {}).items()):
         headers[k] = PREFIX + "HEADER_" + str(i)
@@ -374,19 +394,29 @@ def retain_settings(path, generated):
     if any(k in old for k in ("openai_base_url", "chatgpt_base_url", "profile", "profiles", "sqlite_home")):
         raise Problem("独立配置出现其他服务或数据目录覆盖，请检查 config.toml。")
     if all(old.get(k) == v for k,v in managed.items()) and not any(
-            k in old and k not in managed for k in ("web_search","model_reasoning_effort","model_context_window","model_auto_compact_token_limit")):
+            k in old and k not in managed for k in TOP_SETTINGS):
         return old_text
-    # Keep client-written desktop, sandbox, plugin and workspace sections when refreshing a card.
-    keep = []
-    active = False
-    for line in old_text.splitlines():
-        if line.startswith("["):
-            active = bool(re.match(r"^\[+(desktop|projects|windows|plugins|marketplaces|mcp_servers|features|notice|tui|history|permissions)[.\]]",line))
-        if active:
-            keep.append(line)
-    result = generated + "\n" + "\n".join(keep) + "\n"
+    # Keep the client's top-level preferences (including notify) and unrelated sections.
+    owned=set(TOP_SETTINGS) | set(managed)
+    keep=[]
+    section=None
+    block=""
+    for line in old_text.splitlines(keepends=True):
+        block+=line
+        try:
+            keys=tomllib.loads(block)
+        except tomllib.TOMLDecodeError:
+            continue  # part of a multiline value
+        if block.lstrip().startswith("["):
+            section=next(iter(keys))
+        if section not in owned and (section or not owned.intersection(keys)):
+            keep.append(block)
+        block=""
+    # Preferences must precede generated tables. Put user sections after them.
+    split=next((i for i,s in enumerate(keep) if s.lstrip().startswith("[")),len(keep))
+    result="".join(keep[:split]).rstrip()+"\n"+generated+"\n"+"".join(keep[split:])
     check = tomllib.loads(result)
-    if not all(check.get(k) == v for k,v in managed.items()):
+    if check!={**{k:v for k,v in old.items() if k not in owned},**managed}:
         raise Problem("无法保留独立配置，请检查 config.toml。")
     return result
 
@@ -405,14 +435,20 @@ def prepare(entry, exe, *, activate=False):
         env[var] = str(resolved)
     folder = Path(env["CODEX_HOME"])
     env["CODEX_SQLITE_HOME"] = str(folder)
-    content, secrets = config(card, cfg, p, key, folder)
+    # Top-level overrides would mask individual catalog entries when switching models.
+    effective=cfg.copy()
+    if any(row.get("contextWindow") for row in models):
+        effective.pop("model_context_window",None)
+    if len(models)>1 and any(row.get("defaultEffort") for row in models):
+        effective.pop("model_reasoning_effort",None)
+    content, secrets = config(card, effective, p, key, folder)
     env.update(secrets)
     args = [str(exe), *[arg.format(profile=root) for arg in launch["args"]]]
     if activate:
         if root not in running() or tomllib.loads((folder/"config.toml").read_text(encoding="utf-8"))["model_providers"] != tomllib.loads(content)["model_providers"]:
             raise Problem("供应商已变更或实例已退出，请从托盘彻底退出对应实例并刷新。")
         return args, env
-    model_data = catalog(exe, models)
+    model_data = catalog(exe, models, cfg.get("model_context_window"))
     for path in (folder, Path(env["CODEX_ELECTRON_USER_DATA_PATH"])):
         if not path.resolve().is_relative_to(ROOT.resolve()):
             raise Problem("配置目录指向了实例外部。")

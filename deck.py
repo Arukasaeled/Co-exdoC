@@ -262,8 +262,8 @@ class Deck(tk.Canvas):
                 self.button("edit"+card.id,x3+74,mid,72,"编辑",lambda a=card:self.commands["edit"](a))
             if pid:
                 self.button("quit"+card.id,x3+148,mid,72,"关闭",lambda a=card,p=pid:self.commands["quit"](a,p),
-                            "exit",34,stage=="运行中" and self.exit_title=="全部关闭")
-            title={"等待中":"等待中","准备中":"启动中","运行中":"切回窗口","关闭中":"关闭中","不可用":"查看原因"}.get(stage,"启动直连")
+                            "exit",34,stage in ("运行中","待重启") and self.exit_title=="全部关闭")
+            title={"等待中":"等待中","准备中":"启动中","运行中":"切回窗口","待重启":"切回窗口","关闭中":"关闭中","不可用":"查看原因"}.get(stage,"启动直连")
             self.button("launch"+card.id,w-151,mid,104,title,lambda a=card:self.commands["open"](a),"tint",36,stage not in ("等待中","准备中","关闭中"))
         if not self.visible:
             msg="没有匹配的实例" if self.query.get() else "暂无符合条件的实例" if self.data else "添加供应商或从 CC Switch 导入配置"

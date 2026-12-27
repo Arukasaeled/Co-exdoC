@@ -24,6 +24,16 @@
 | --- | --- |
 | [![深色主题实机截图](docs/screenshots/dark.png)](docs/screenshots/dark.png) | [![空白配置表单实机截图](docs/screenshots/new-profile.png)](docs/screenshots/new-profile.png) |
 
+## 按模型调参数
+
+点击左边的模型名称即可编辑。你可以给一个模型设 192k 上下文和高推理强度，让其他模型沿用实例的 128k 默认窗口。切换模型时会保留草稿。点「设为默认」选择启动模型，完成后一起保存。
+
+| 模型参数 | 实例选项 |
+| --- | --- |
+| [![设置模型显示名、上下文、输入能力、Fast 和推理档位](docs/screenshots/model-settings.png)](docs/screenshots/model-settings.png) | [![设置自动压缩、联网搜索、回答详略、传输与重试](docs/screenshots/instance-settings.png)](docs/screenshots/instance-settings.png) |
+
+模型设置优先于实例默认值。Fast 仅控制菜单入口，启用后可能产生额外费用。所有能力以供应商实际支持为准。详见[参数说明](使用说明.md#调整模型与实例参数)。
+
 ## 安装与启动
 
 **推荐使用免安装版。** 先安装 Microsoft Store 版 Codex 并打开一次。下载 [Co-exdoC-Windows-x64.exe](https://github.com/Arukasaeled/Co-exdoC/releases/latest/download/Co-exdoC-Windows-x64.exe)，双击后点「添加供应商」或「从 CC Switch 导入」。无需安装 Python、Git 或 CC Switch。
