@@ -102,7 +102,7 @@ def picture(parent,image):
     obj.image=image
     return obj
 
-ICONS={"关闭":"power","全部关闭":"power","撤销关闭":"undo","关闭中":"clock",
+ICONS={"批量关闭":"power","批量启动":"all","关闭":"power","全部关闭":"power","撤销关闭":"undo","关闭中":"clock",
        "获取模型":"sync","获取中":"clock","添加供应商":"add",
        "查看原因":"clock","新建实例":"add","读取会话链接":"link","返回实例":"back","从 CC Switch 导入":"import",
        "全部启动":"all","刷新":"sync","复制":"copy","编辑":"edit","启动直连":"play",

@@ -7,6 +7,7 @@ from tkinter import messagebox
 from concurrent.futures import ThreadPoolExecutor
 
 import direct as core
+from operations import LaunchPlan, enabled
 from parameters import Parameters, InvalidField
 from draft import Selection
 import frost
@@ -36,7 +37,8 @@ pending = set()
 closing = set()
 needs_restart = {}
 exit_timer = None
-queue = []
+plan=LaunchPlan()
+queue=plan.waiting
 active = {}
 reload_id = 0
 scan_job = None
@@ -97,12 +99,13 @@ def update_rows():
         pid=active.get(card.root)
         if needs_restart.get(card.root)!=pid:
             needs_restart.pop(card.root,None)
-        stage=("关闭中" if card.id in closing else "准备中" if card.id in pending else "等待中" if card in queue else
+        stage=("关闭中" if card.id in closing else "准备中" if card.id in pending else "等待中" if card.id in queue else
                "不可用" if card.error else "待重启" if pid and card.root in needs_restart else "运行中" if pid else "未启动")
         data.append((card,index,pid,stage))
     exit_title="撤销关闭" if exit_timer else "关闭中" if closing else "全部关闭"
-    home.update_data(data,bool(queue),not (closing or exit_timer) and any(row[-1]=="未启动" for row in data),
-                     exit_title,not pending and not closing and (bool(exit_timer) or any(row[2] for row in data)))
+    home.permissions={card.id:permit(card) for card in rows.values()}
+    home.update_data(data,bool(queue),not (pending or scan_stale or closing or exit_timer) and any(row[-1]=="未启动" for row in data),
+                     exit_title,not scan_stale and not pending and not closing and (bool(exit_timer) or any(row[2] for row in data)))
 
 def scan():
     global scan_job
@@ -185,7 +188,8 @@ def dialog(title,form=False):
     box=tk.Frame(win,bg=ui.BG)
     if not form:
         sheet=box
-        box.place(x=0,y=0,relwidth=1,relheight=1)
+        box.place(x=0,y=0,relwidth=1,relheight=1,height=-px(44) if strip.winfo_manager() else 0)
+        strip.lift()
 
     aside=tk.Frame(box,bg=ui.BG)
     aside.place(x=0,y=0,relwidth=.34,relheight=1)
@@ -243,6 +247,9 @@ def edit_profile(card=None,duplicate=False):
     box.begin(card,duplicate,old,rev)
     box.place_configure(relx=0)
     box.lift()
+    if strip.winfo_manager():
+        box.place_configure(height=-px(44))
+        strip.lift()
 
 def build_editor():
     import json
@@ -701,121 +708,280 @@ def start_card(card,source):
     raise core.Problem("尚未检测到独立后台。请稍候刷新，确认窗口正常后再使用。")
 
 batch_timer=None
+resume_queue=False
+close_results=[]
+scan_stale=False
 
-def open_one(card, batch=False):
-    if card.id in closing or exit_timer:
+
+def permit(card):
+    return enabled(card,active.get(card.root),pending,closing,queue,bool(exit_timer),scan_stale)
+
+
+def ribbon(text="",actions=()):
+    for child in strip.winfo_children():
+        child.destroy()
+    if text:
+        strip.pack(side="bottom",fill="x",before=home)
+        for title,fn in reversed(actions):
+            button(strip,title,fn,small=True).pack(side="right",padx=px(4),pady=px(5))
+        label(strip,text,12,ink,True).pack(side="left",padx=px(14))
+        strip.lift()
+    else:
+        strip.pack_forget()
+    if sheet:
+        sheet.place_configure(height=-px(44) if text else 0)
+
+
+def details():
+    history=[name+" · "+out for name,out in plan.results.values()]+close_results
+    if history:
+        box=tk.Toplevel(win)
+        box.title("操作记录")
+        from tkinter.scrolledtext import ScrolledText
+        view=ScrolledText(box,width=64,height=14,font=font(13),wrap="word",padx=12,pady=12)
+        view.pack(fill="both",expand=True)
+        view.insert("1.0","\n".join(history))
+        view.configure(state="disabled")
+
+
+def summary():
+    if exit_timer or closing:
         return
+    acts=[]
+    if queue:
+        first=next(iter(queue.values()))
+        seconds=max(0,int(plan.due-time.monotonic()+.99))
+        reason="已暂停" if plan.paused else ("上一个实例正在启动" if plan.in_flight else f"错峰启动 · {seconds} 秒")
+        text=f"{reason}   剩余 {len(queue)}   下一项 {ui.fit(first.name,font(12,True),px(150))}"
+        acts=[("继续" if plan.paused else "暂停",pause_queue),("跳过",skip_next),("取消队列",cancel_queue)]
+    elif plan.in_flight:
+        text="正在检查启动进程…"
+    elif plan.results or close_results:
+        text=f"已记录 {len(plan.results)+len(close_results)} 项结果 · 启动失败 {len(plan.failed)} 项"
+        if plan.failed:
+            acts.append(("重试失败项",retry_failed))
+        acts.append(("收起",lambda:ribbon()))
+    else:
+        ribbon()
+        return
+    if plan.results or close_results:
+        acts.insert(0,("详情",details))
+    ribbon(text,acts)
+
+
+def open_one(card,batch=False):
     if card.error:
         messagebox.showinfo(card.name,card.error,parent=win)
         return
-    if card.id in pending or (not batch and card in queue):
+    if not permit(card)[0]:
+        status("该实例暂时不可操作，请等待当前批次完成或刷新状态。",True)
         return
+    if batch:
+        plan.in_flight=card.id
     pending.add(card.id)
-    status("正在打开 " + card.name + " …")
+    switching=bool(active.get(card.root))
+    status(("正在定位 " if switching else "正在启动 ")+card.name)
     update_rows()
-    job=launch_pool.submit(start_card,card,model_source())
-    def done():
-        global batch_timer
-        if not job.done():
-            win.after(100,done)
-            return
+    def finish(message,failed=False):
         pending.discard(card.id)
         scan()
-        err=job.exception()
-        if err:
-            status(friendly(err),True)
-            if batch:
-                queue.clear()
-        elif batch and queue:
-            status("已打开 "+card.name+"，15 秒后启动下一项")
-            batch_timer=win.after(15000,next_one)
-        else:
-            status("已打开 "+card.name)
+        if batch:
+            plan.in_flight=""
+            plan.record(card,message,failed)
+            plan.due=time.monotonic()+3
+            plan.remaining=3
+            schedule()
+        status(card.name+" · "+message,failed)
         update_rows()
-    done()
+    receive(launch_pool.submit(start_card,card,model_source()),
+            lambda result:finish(result or "已检测到后台"),lambda exc:finish(friendly(exc),True))
+    if batch:
+        summary()
+
+
+def stop_timer():
+    global batch_timer
+    if batch_timer:
+        win.after_cancel(batch_timer)
+        batch_timer=None
+
+
+def schedule():
+    global batch_timer
+    stop_timer()
+    summary()
+    if queue and not (plan.paused or plan.in_flight or closing or exit_timer or stopping):
+        delay=min(1000,max(1,round((plan.due-time.monotonic())*1000)))
+        batch_timer=win.after(delay,next_one)
+
+
+def pause_queue():
+    if plan.paused:
+        plan.resume(time.monotonic())
+    else:
+        plan.pause(time.monotonic())
+    schedule()
+
+
+def skip_next():
+    if queue:
+        card=queue.pop(next(iter(queue)))
+        plan.record(card,"已跳过")
+    schedule()
+    update_rows()
+
+
+def cancel_queue():
+    plan.cancel()
+    schedule()
+    update_rows()
+
 
 def next_one():
     global batch_timer
     batch_timer=None
-    if queue:
-        open_one(queue.pop(0),True)
-
-def open_all():
-    global batch_timer
-    if queue:
-        queue.clear()
-        if batch_timer:
-            win.after_cancel(batch_timer)
-            batch_timer=None
-        update_rows()
-        status("已取消排队，正在启动的实例将继续打开")
+    if not queue or plan.paused or closing or exit_timer or stopping:
         return
-    todo=[card for card in rows.values() if not card.error and card.root not in active
-          and card.id not in pending]
-    if todo:
-        queue.extend(todo)
-        next_one()
+    if time.monotonic()<plan.due:
+        schedule()
+        return
+    ident=next(iter(queue))
+    planned=queue[ident]
+    card=rows.get(ident)
+    if not card or card.error or card.root in active or scan_stale:
+        plan.record(planned,"状态不可用或已经运行，未启动",not card or bool(card.error) or scan_stale)
+        queue.pop(ident)
+        schedule()
+        update_rows()
+        return
+    if card.revision!=planned.revision:
+        if not messagebox.askyesno("排队配置已更新",f"{card.name} 已由 v{planned.revision} 更新为 v{card.revision}。\n使用新版本启动？选择“否”跳过此项。",parent=win):
+            skip_next()
+            return
+    queue.pop(ident)
+    open_one(card,True)
+
+
+def retry_failed():
+    if queue or plan.in_flight or pending or closing or exit_timer:
+        return
+    retry=[c for c in plan.failed.values() if c.id in rows and not active.get(c.root)]
+    if retry:
+        plan.start(retry)
+        update_rows()
+        schedule()
+
+
+def scope_menu(quit_mode=False):
+    if exit_timer:
+        undo_close()
+        return
+    if not quit_mode and queue:
+        cancel_queue()
+        return
+    if closing or pending or scan_stale:
+        status("请等待进程操作完成或刷新状态。",True)
+        return
+    options=[c for c in rows.values() if permit(c)[int(quit_mode)] and bool(active.get(c.root))==quit_mode]
+    matching={c.id for c,*_ in home.visible}
+    subset=[c for c in options if c.id in matching]
+    action="关闭" if quit_mode else "启动"
+    menu=tk.Menu(win,tearoff=False)
+    for title,targets in [("当前结果",subset),("全部实例",options)]:
+        hidden=sum(c.id not in matching for c in targets)
+        batch=[(c,active.get(c.root)) for c in targets]
+        menu.add_command(label=f"{action}{title} · {len(targets)} 个（隐藏 {hidden}）",
+                         state="normal" if batch else "disabled",
+                         command=lambda b=batch:confirm_scope(b,quit_mode))
+    x,y,_,height,_=home.actions["quit_all" if quit_mode else "all"]
+    try:
+        menu.tk_popup(home.winfo_rootx()+px(x),home.winfo_rooty()+px(y+height),0)
+    finally:
+        menu.grab_release()
+
+
+def confirm_scope(batch,quit_mode):
+    global exit_timer,resume_queue
+    if not batch or closing or pending or exit_timer or stopping or scan_stale:
+        return
+    if not quit_mode:
+        if not queue and not plan.in_flight:
+            plan.start([card for card,_ in batch])
+            update_rows()
+            schedule()
+        return
+    resume_queue=bool(queue) and not plan.paused
+    plan.pause(time.monotonic())
+    stop_timer()
+    names="、".join(card.name for card,_ in batch[:6])
+    if not messagebox.askokcancel("确认关闭范围",f"将关闭 {len(batch)} 个运行实例：{names}"+(" 等" if len(batch)>6 else "")+
+            f"。\n可能中断任务。确认后有 3 秒撤销，执行时取消 {len(queue)} 个等待项。",parent=win):
+        undo_close()
+        return
+    def countdown(seconds):
+        global exit_timer
+        if seconds:
+            exit_timer=win.after(1000,countdown,seconds-1)
+            ribbon(f"{seconds} 秒后关闭 {len(batch)} 个实例 · 暂停排队 {len(queue)} 项",[("撤销关闭",undo_close)])
+            update_rows()
+        else:
+            exit_timer=None
+            plan.cancel()
+            close_targets(batch)
+    countdown(3)
+
+
+def undo_close():
+    global exit_timer
+    if exit_timer:
+        win.after_cancel(exit_timer)
+        exit_timer=None
+    if resume_queue:
+        plan.resume(time.monotonic())
+    schedule()
+    update_rows()
+    status("未发出退出请求，启动队列已恢复原状态。")
+
 
 def close_targets(targets):
-    # Serialize menu operations. Each request includes the exact PID seen at click time.
     closing.update(card.id for card,pid in targets)
-    failures=[]
+    close_results.clear()
     def step(index):
+        if stopping:
+            return
         if index==len(targets):
             scan()
-            if failures:
-                status("、".join(name for name,_ in failures)+" 未关闭。"+failures[0][1],True)
-            else:
-                status(f"已关闭 {len(targets)} 个实例" if len(targets)>1 else "已关闭 "+targets[0][0].name)
+            schedule()
             update_rows()
             return
         card,pid=targets[index]
-        status(f"正在关闭 {card.name} （{index+1}/{len(targets)}）")
+        ribbon(f"正在关闭 {index+1}/{len(targets)} · "+card.name)
         update_rows()
         def finished(error=None):
             closing.discard(card.id)
-            if error:
-                failures.append((card.name,friendly(error)))
-            elif active.get(card.root)==pid:
-                active.pop(card.root)
+            label=card.name+" · "+(friendly(error) if error else "已退出")
+            close_results.append(label)
+            status(label,bool(error))
             step(index+1)
         receive(launch_pool.submit(core.quit_instance,card,pid),finished,finished)
     step(0)
 
 
 def close_one(card,pid):
-    if not closing and not exit_timer and card.id not in pending and active.get(card.root)==pid:
-        close_targets([(card,pid)])
+    if permit(card)[1] and active.get(card.root)==pid:
+        if messagebox.askokcancel("关闭实例",f"确认退出 {card.name}？未完成的任务可能中断。",parent=win):
+            stop_timer()
+            close_targets([(card,pid)])
+    else:
+        status("实例状态已变更，请刷新。",True)
+
+
+def open_all():
+    scope_menu()
 
 
 def close_all():
-    global exit_timer,batch_timer
-    if exit_timer:
-        win.after_cancel(exit_timer)
-        exit_timer=None
-        status("已撤销关闭，所有实例保持运行。")
-        update_rows()
-        return
-    if closing or pending:
-        return
-    targets=[(card,active[card.root]) for card in rows.values() if card.root in active]
-    if not targets:
-        return
-    if batch_timer:
-        win.after_cancel(batch_timer)
-        batch_timer=None
-    queue.clear()
-    def countdown(seconds):
-        global exit_timer
-        if seconds:
-            exit_timer=win.after(1000,countdown,seconds-1)
-            status(f"{seconds} 秒后关闭全部 {len(targets)} 个运行实例（含筛选外）。未完成的任务可能中断。")
-            update_rows()
-        else:
-            exit_timer=None
-            close_targets(targets)
-    countdown(3)
-
+    scope_menu(True)
 
 def tick():
     if win.state()!="iconic":
@@ -941,13 +1107,13 @@ def shutdown():
     global stopping
     stopping=True
     for token in win.tk.splitlist(win.tk.call('after','info')):
-        win.after_cancel(token)
+        win.tk.call("after","cancel",token)
     for worker in workers:
         worker.shutdown(wait=False,cancel_futures=True)
     win.destroy()
 
 def main():
-    global win,logo,home,pool,launch_pool,monitor_pool,network_pool,preview_pool,paint_pool,workers,warm_jobs
+    global strip,win,logo,home,pool,launch_pool,monitor_pool,network_pool,preview_pool,paint_pool,workers,warm_jobs
     ctypes.windll.user32.SetProcessDPIAware()
     ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Co-exdoC.Launcher")
     win = tk.Tk()
@@ -974,6 +1140,7 @@ def main():
               "edit":edit_profile,"open":open_one,"all":open_all,"refresh":lambda:refresh(True),
               "quit":close_one,"quit_all":close_all,
               "theme":appearance,"warm":warm},ui.DARK)
+    strip=tk.Frame(win,bg=paper)
     home.pack(fill="both",expand=True)
     win.bind("<Tab>",tab_focus)
     win.bind("<Shift-Tab>",tab_focus)

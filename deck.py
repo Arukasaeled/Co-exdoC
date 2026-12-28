@@ -40,6 +40,7 @@ class Deck(tk.Canvas):
         self.melt=None
         self.pointer=None
         self.hot=self.down=self.key=None
+        self.permissions={}
         self.actions={}
         self.data=[]
         self.visible=[]
@@ -182,7 +183,7 @@ class Deck(tk.Canvas):
     def update_data(self,data,batch,available,exit_title,exit_enabled):
         self.data=data
         self.batch,self.available=batch,available
-        self.exit_title,self.exit_enabled=exit_title,exit_enabled
+        self.exit_title,self.exit_enabled=("批量关闭" if exit_title=="全部关闭" else exit_title),exit_enabled
         self.filter()
 
     def notice(self,message,bad=False):
@@ -227,7 +228,8 @@ class Deck(tk.Canvas):
         if self.query.get():
             self.image(search_x+224,121,ui.icon("close",15,c["muted"]))
             self.target("clear",search_x+209,104,32,34,lambda:self.query.set(""))
-        self.button("all",w-258,121,111,"取消队列" if self.batch else "全部启动",self.commands["all"],
+        self.text(322,121,f"匹配 {len(self.visible)}/{len(self.data)}",12,"muted",limit=max(1,search_x-330))
+        self.button("all",w-258,121,111,"取消队列" if self.batch else "批量启动",self.commands["all"],
                     "neutral",37,self.batch or self.available)
         self.button("quit_all",w-137,121,111,self.exit_title,self.commands["quit_all"],
                     "exit_all",37,self.exit_enabled)
@@ -269,9 +271,9 @@ class Deck(tk.Canvas):
                 self.button("edit"+card.id,x3+74,mid,72,"编辑",lambda a=card:self.commands["edit"](a))
             if pid:
                 self.button("quit"+card.id,x3+148,mid,72,"关闭",lambda a=card,p=pid:self.commands["quit"](a,p),
-                            "exit",34,stage in ("运行中","待重启") and self.exit_title=="全部关闭")
+                            "exit",34,self.permissions.get(card.id,(True,True))[1])
             title={"等待中":"等待中","准备中":"启动中","运行中":"切回窗口","待重启":"切回窗口","关闭中":"关闭中","不可用":"查看原因"}.get(stage,"启动直连")
-            self.button("launch"+card.id,w-151,mid,104,title,lambda a=card:self.commands["open"](a),"tint",36,stage not in ("等待中","准备中","关闭中"))
+            self.button("launch"+card.id,w-151,mid,104,title,lambda a=card:self.commands["open"](a),"tint",36,card.error or self.permissions.get(card.id,(True,True))[0])
         if not self.visible:
             msg="没有匹配的实例" if self.query.get() else "暂无符合条件的实例" if self.data else "添加供应商或从 CC Switch 导入配置"
             self.text(w/2,209+room/2,msg,14,"muted",anchor="center")
