@@ -4,7 +4,7 @@ from pathlib import Path
 import time
 import tkinter as tk
 
-from PIL import ImageTk
+from PIL import Image, ImageTk
 import controls as ui
 from controls import px, font
 import frost
@@ -31,7 +31,9 @@ class Deck(tk.Canvas):
     def __init__(self,win,logo,commands,dark):
         super().__init__(win,highlightthickness=0,bd=0,takefocus=True,bg=ui.BG)
         self.logo,self.commands=logo,commands
-        self.dark=dark
+        self.dark=self.target_dark=dark
+        self.thumb_x=30
+        self.frost_on=not PREFERENCE.with_name('no-frost').exists()
         self.progress=float(dark)
         self.wipe=None
         self.motion=None
@@ -69,15 +71,15 @@ class Deck(tk.Canvas):
         self.bind("<B1-Motion>",self.move)
         self.bind("<Return>",self.enter)
         self.bind("<space>",self.enter)
-        self.bind("<Left>",lambda _:self.choose((self.index-1)%3))
-        self.bind("<Right>",lambda _:self.choose((self.index+1)%3))
+        self.bind("<Left>",lambda _:self.choose((self.index-1)%3,False))
+        self.bind("<Right>",lambda _:self.choose((self.index+1)%3,False))
         self.bind("<FocusOut>",lambda _:self.focus_ring(None))
         self.bind("<Prior>",lambda _:self.scroll(-self.capacity))
         self.bind("<Next>",lambda _:self.scroll(self.capacity))
 
     def begin(self,w,h):
         if self.wipe:
-            self.finish_wipe()
+            self.settle()
         if self.motion:
             self.after_cancel(self.motion)
             self.motion=None
@@ -186,6 +188,7 @@ class Deck(tk.Canvas):
 
     def render(self):
         if self.wipe:
+            self.settle()
             return
         c=self.c=DARK if self.dark else LIGHT
         w,h=self.w,self.h
@@ -201,7 +204,7 @@ class Deck(tk.Canvas):
         self.target("theme",w-93,8,62,78,self.toggle)
         self.shade=self.image(w-62,46,switch_image(round(32*self.progress)))
         self.image(26,121,ui.svg(281,39,ui.rounded(281,39,12,c["tab"],c["edge"])),"w")
-        self.thumb=self.image(30+91*self.index,121,ui.svg(91,33,ui.rounded(91,33,10,c["field"],c["edge"])),"w")
+        self.thumb=self.image(self.thumb_x,121,ui.svg(91,33,ui.rounded(91,33,10,c["field"],c["edge"])),"w")
         count=sum(bool(r[2]) for r in self.data)
         for i,(title,num) in enumerate(zip(("全部","运行中","未启动"),(len(self.data),count,len(self.data)-count))):
             self.text(75+91*i,121,f"{title}  {num}",13,"accent" if i==self.index else "muted",True,"center")
@@ -229,9 +232,9 @@ class Deck(tk.Canvas):
         x3=w-381
         for x,title in [(47,"实例名称"),(x1,"默认模型"),(x2+5,"运行状态"),(x3+12,"操作")]:
             self.text(x,185,title,12,"muted",True)
-        room=h-268
+        room=round(h)-268
         self.capacity=max(1,int(room//74))
-        unit=min(91,int(room/min(max(3,len(self.visible)),self.capacity)))
+        unit=self.row_height=74
         self.maximum=max(0,len(self.visible)-self.capacity)
         self.offset=max(0,min(self.offset,self.maximum))
         if self.maximum:
@@ -281,6 +284,7 @@ class Deck(tk.Canvas):
             self.create_rectangle(px(x),px(y),px(x+w),px(y+h),outline=self.c["accent"],tags="ring")
 
     def tab(self,event):
+        self.settle()
         items=[key for key,(_,_,_,_,command) in self.actions.items() if command]
         direction=-1 if event.state&1 else 1
         self.focus_set()
@@ -289,6 +293,7 @@ class Deck(tk.Canvas):
         return "break"
 
     def enter(self,event):
+        self.settle()
         if self.key in self.actions:
             self.actions[self.key][-1]()
         return "break"
@@ -315,19 +320,20 @@ class Deck(tk.Canvas):
             self.offset=pos
             self.render()
 
-    def choose(self,i):
+    def choose(self,i,animate=True):
         if self.index==i:
             return
         if self.tab_job:
             self.after_cancel(self.tab_job)
-        old=self.coords(self.thumb)[0]
+        old=self.thumb_x
         self.index=i
         self.filter(True)
         start=time.perf_counter()
         def run():
-            t=min(1,(time.perf_counter()-start)/.16) if ui.MOTION else 1
-            dest=px(30+i*91)
-            self.coords(self.thumb,dest+(old-dest)*(1-t)**3,px(121))
+            t=min(1,(time.perf_counter()-start)/.16) if ui.MOTION and animate else 1
+            dest=30+i*91
+            self.thumb_x=dest+(old-dest)*(1-t)**3
+            self.coords(self.thumb,px(self.thumb_x),px(121))
             self.tab_job=self.after(14,run) if t<1 else None
         run()
 
@@ -356,15 +362,20 @@ class Deck(tk.Canvas):
             self.configure(cursor="sb_v_double_arrow" if hit in ("theme","scroll") else "xterm" if hit=="search" else "hand2" if hit else "")
             self.highlight(old)
             self.highlight(hit)
-        if ui.MOTION and self.switch_job is None:
+        if hit or px(155)<=e.y<=px(self.h-48) or not self.frost_on:
+            self.leave_spot()
+        elif ui.MOTION and self.switch_job is None:
             self.pointer=(max(0,min(self.last_size[0],e.x)),max(0,min(self.last_size[1],e.y)))
             if self.motion is None:
                 self.motion=self.after(14,self.thaw)
 
-    def leave(self,e):
+    def leave_spot(self):
         self.pointer=None
         if self.melt and not self.motion:
             self.motion=self.after(20,self.thaw)
+
+    def leave(self,e):
+        self.leave_spot()
         if self.hot:
             old=self.hot
             self.hot=None
@@ -376,6 +387,8 @@ class Deck(tk.Canvas):
             self.position(self.destination)
 
     def press(self,e):
+        if self.hit(e)!="theme":
+            self.settle()
         self.focus_set()
         self.focus_ring(None)
         self.down=self.hit(e)
@@ -398,7 +411,7 @@ class Deck(tk.Canvas):
                 self.drag_frame()
             self.drag=None
             self.grab_release()
-            target=not bool(round(start)) if abs(y-e.y_root)<px(4) else self.progress>=.5
+            target=not self.target_dark if abs(y-e.y_root)<px(4) else self.progress>=.5
             self.animate(target)
             return
         if down:
@@ -445,11 +458,23 @@ class Deck(tk.Canvas):
         self.pointer=self.motion=self.melt=self.switch_job=None
         self.itemconfigure(self.spot,state="hidden")
 
-    def toggle(self):
+    def settle(self):
+        if not (self.switch_job or self.wipe or self.drag):
+            return
+        self.cancel_motion()
+        if self.drag_job:
+            self.after_cancel(self.drag_job)
+            self.drag_job=None
+        if self.drag:
+            self.grab_release()
+            self.down=self.drag=None
+        self.animate(self.target_dark,False)
+
+    def toggle(self,animate=True):
         if self.drag:
             return
         self.cancel_motion()
-        self.animate(self.progress<.5)
+        self.animate(not self.target_dark,animate)
 
     def start_wipe(self):
         # Lay out the other theme once. While dragging, only the narrow strip
@@ -472,6 +497,9 @@ class Deck(tk.Canvas):
                 if item==self.shade:
                     continue
                 x,y,*_=self.coords(item)
+                if px(208)<y<px(self.h-55):
+                    step=px(self.row_height)
+                    y=px(208)+((y-px(208))//step+.5)*step
                 self.wipe.append((y,item,mode))
         self.itemconfigure("content",state="hidden")
         self.itemconfigure(self.shade,state="normal")
@@ -505,12 +533,17 @@ class Deck(tk.Canvas):
         self.images=self.layers(self.dark)
         self.render()
 
-    def animate(self,target):
+    def animate(self,target,animate=True):
+        self.target_dark=target
+        if self.switch_job:
+            self.after_cancel(self.switch_job)
+            self.switch_job=None
         self.layers(target)
         start=time.perf_counter()
         origin=self.progress
         def frame():
-            u=min(1,(time.perf_counter()-start)/.34) if ui.MOTION else 1
+            self.switch_job=None
+            u=min(1,(time.perf_counter()-start)/max(.01,.24*abs(target-origin))) if ui.MOTION and animate else 1
             self.position(float(target) if u>=1 else origin+(target-origin)*u*u*(3-2*u))
             if u<1:
                 self.switch_job=self.after(5,frame)

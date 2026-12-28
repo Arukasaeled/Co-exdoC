@@ -855,7 +855,7 @@ win.bind("<Control-Return>",lambda e:sheet.save() if sheet and hasattr(sheet,"sa
 win.bind("<F5>",lambda e:refresh(True))
 win.bind("<Control-k>",lambda e:home.focus_search() if not sheet else None)
 win.bind("<Control-n>",lambda e:edit_profile() if not sheet else None)
-win.bind("<Control-t>",lambda e:home.toggle() if not sheet else None)
+win.bind("<Control-t>",lambda e:home.toggle(False) if not sheet else None)
 for index in range(3):
     win.bind(f"<Control-Key-{index+1}>",lambda e,n=index:editor_box.tuning.book.select(n)
              if sheet and sheet is editor_box and editor_box.tuning.book.tab(n,"state")=="normal" else None)
