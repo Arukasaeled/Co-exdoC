@@ -178,6 +178,8 @@ def close_sheet(saved=False,exiting=False):
     if sheet is None:
         return True
     previous=sheet
+    if hasattr(previous,"stop_read"):
+        previous.stop_read()
     if previous is editor_box and not saved:
         if previous.saving:
             previous.feedback("正在保存，请等待写入完成。")
@@ -661,48 +663,94 @@ def build_editor():
 
 def view_link():
     from tkinter.scrolledtext import ScrolledText
+    from threading import Event
     from conversation import preview
     box,panel=dialog("读取本地会话链接")
-    label(panel,"复制前请检查敏感内容。",12,muted).pack(fill="x")
     line=tk.Frame(panel,bg=paper)
     line.pack(fill="x",pady=px(10))
-    address=tk.Entry(line,fg=ink,insertbackground=ink,width=54,font=font(),highlightthickness=1,bg=palette["field"],highlightbackground=palette["edge"],highlightcolor=accent,relief="flat",bd=3)
+    link=tk.StringVar(box)
+    address=tk.Entry(line,textvariable=link,font=font(),bg=palette["field"],fg=ink,insertbackground=ink)
     address.pack(side="left",fill="x",expand=True,ipady=px(5))
-    info=label(panel,"支持 codex://threads/… 或会话 ID。不会自动发送或导入。",12,muted)
+    info=label(panel,"粘贴会话链接或 ID。读取和复制均不会自动发送。",12,muted,wraplength=px(490),justify="left")
     info.pack(fill="x")
-    output=ScrolledText(panel,bg=palette["field"],fg=ink,insertbackground=ink,height=17,width=78,font=font(),wrap="word",state="disabled",padx=px(9),pady=px(8),exportselection=False)
-    output.pack(fill="both",expand=True,pady=px(10))
-    def load(*args):
-        if reader["state"]=="disabled":
-            return
+    footer=tk.Frame(panel,bg=paper)
+    footer.pack(side="bottom",fill="x")
+    feedback=label(panel,"",12,muted)
+    feedback.pack(side="bottom",fill="x",pady=px(4))
+    output=ScrolledText(panel,bg=palette["field"],fg=ink,insertbackground=ink,height=14,width=50,font=font(),
+                        wrap="word",state="disabled",padx=px(9),pady=px(8),exportselection=False)
+    output.pack(fill="both",expand=True,pady=px(8))
+    current=None
+    result=None
+    end=0
+    def replace(text):
         output.configure(state="normal")
         output.delete("1.0","end")
+        output.insert("1.0",text)
         output.configure(state="disabled")
-        info.configure(text="正在读取本地会话…",fg=muted)
+    def clear(*args):
+        nonlocal current,result
+        if current:
+            current.set()
+        result=current=None
+        replace("")
+        reader.set_action("读取")
+        feedback.configure(text="")
+        info.configure(text="请读取当前链接。",fg=muted)
+        for b in (older,newer,copy):
+            b.set_action(b["text"],True)
+    box.stop_read=clear
+    def page(n):
+        nonlocal end
+        end=n
+        replace(result.page(end))
+        start=max(1,end-4)
+        info.configure(text=f"{result.source} · {result.ident[:8]} · 第 {start}–{end} / {len(result.turns)} 轮"+
+                       f" · 检查 {result.checked} 个来源，跳过 {result.skipped} 个索引 "+"；".join(sorted(result.warnings)),fg=accent)
+        older.set_action("更早",end<=5)
+        newer.set_action("更新",end==len(result.turns))
+        selection()
+    def load(*args):
+        nonlocal current
+        clear()
+        current=token=Event()
+        info.configure(text="正在读取本地会话…")
         reader.set_action("读取",True)
-        def rendered(result):
-            source,body=result
-            output.configure(state="normal")
-            output.insert("1.0",body)
-            output.see("end")
-            output.configure(state="disabled")
-            reader.set_action("读取")
-            info.configure(text="来源  "+source+"     ·     已略去工具日志和附件",fg=accent)
-        def failed(e):
-            reader.set_action("读取")
-            info.configure(text=friendly(e),fg=palette["alert"])
-        receive(preview_pool.submit(preview,address.get()),rendered,failed,box)
-
+        def rendered(value):
+            nonlocal result
+            if token is current and value:
+                reader.set_action("读取")
+                result=value
+                page(len(value.turns))
+        def failed(exc):
+            if token is current:
+                reader.set_action("读取")
+                info.configure(text=friendly(exc),fg=palette["alert"])
+        receive(preview_pool.submit(preview,link.get(),token),rendered,failed,box)
+    def selection(*args):
+        chosen=bool(result and output.tag_ranges("sel"))
+        copy.set_action("复制选中文字",not chosen)
+        if result:
+            count=len(output.get("sel.first","sel.last")) if chosen else 0
+            feedback.configure(text=f"{result.source} · 已选 {count} 字，请先检查敏感信息。")
     def copy_selection():
-        if output.tag_ranges("sel"):
+        if result and output.tag_ranges("sel"):
+            text=output.get("sel.first","sel.last")
             win.clipboard_clear()
-            win.clipboard_append(output.get("sel.first","sel.last"))
-            info.configure(text="已复制选中文字。请切到目标实例确认后再发送。",fg=accent)
-        else:
-            info.configure(text="请先在预览中选择要复制的文字。",fg=muted)
+            win.clipboard_append(text)
+            feedback.configure(text=f"已从 {result.source} 复制 {len(text)} 字。请确认后再发送。")
     reader=button(line,"读取",load,True)
     reader.pack(side="right",padx=(px(8),0),before=address)
-    button(panel,"复制选中文字",copy_selection,True).pack(side="bottom",anchor="e",before=output)
+    older=button(footer,"更早",lambda:page(end-5))
+    newer=button(footer,"更新",lambda:page(min(len(result.turns),end+5)))
+    copy=button(footer,"复制选中文字",copy_selection,True)
+    older.pack(side="left")
+    newer.pack(side="left",padx=px(6))
+    copy.pack(side="right")
+    for b in (older,newer,copy):
+        b.set_action(b["text"],True)
+    link.trace_add("write",clear)
+    output.bind("<<Selection>>",selection)
     address.bind("<Return>",load)
     address.focus_set()
 
