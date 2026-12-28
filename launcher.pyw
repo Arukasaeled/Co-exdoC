@@ -35,7 +35,9 @@ stopping=False
 rows = {}
 pending = set()
 closing = set()
-needs_restart = {}
+runtimes={}
+scan_generation=0
+last_scan='尚未成功扫描'
 exit_timer = None
 plan=LaunchPlan()
 queue=plan.waiting
@@ -97,27 +99,48 @@ def update_rows():
     data=[]
     for index,card in enumerate(rows.values()):
         pid=active.get(card.root)
-        if needs_restart.get(card.root)!=pid:
-            needs_restart.pop(card.root,None)
+        info=runtimes.get(card.root)
         stage=("关闭中" if card.id in closing else "准备中" if card.id in pending else "等待中" if card.id in queue else
-               "不可用" if card.error else "待重启" if pid and card.root in needs_restart else "运行中" if pid else "未启动")
+               "不可用" if card.error else "未核对" if scan_stale else "未启动" if not pid else
+               "未核对" if not info or info.revision is None else "待重启" if card.revision!=info.revision else
+               "运行中" if info.backend else "待确认")
+
         data.append((card,index,pid,stage))
     exit_title="撤销关闭" if exit_timer else "关闭中" if closing else "全部关闭"
+    home.runtimes=runtimes
     home.permissions={card.id:permit(card) for card in rows.values()}
     home.update_data(data,bool(queue),not (pending or scan_stale or closing or exit_timer) and any(row[-1]=="未启动" for row in data),
                      exit_title,not scan_stale and not pending and not closing and (bool(exit_timer) or any(row[2] for row in data)))
 
-def scan():
-    global scan_job
-    if scan_job and not scan_job.done():
+def scan(force=False):
+    global scan_job,scan_generation
+    if not force and scan_job and not scan_job.done():
         return
+    scan_generation+=1
+    epoch=scan_generation
+    observed={c.id:c.revision for c in rows.values() if not c.error}
     def apply(result):
-        global active
-        if result!=active:
-            active=result
+        global active,runtimes,scan_stale,last_scan
+        if epoch!=scan_generation:
+            return
+        current,revisions=result
+        last_scan=time.strftime("%H:%M:%S")
+        changed=scan_stale or runtimes!=current
+        scan_stale=False
+        runtimes=current
+        active={root:info.pid for root,info in current.items()}
+        if changed:
             update_rows()
-    scan_job=monitor_pool.submit(core.running)
-    receive(scan_job,apply)
+        if any(revisions.get(k)!=v for k,v in observed.items()) or set(revisions)!=set(rows):
+            refresh()
+    def failed(exc):
+        global scan_stale
+        if epoch==scan_generation:
+            scan_stale=True
+            update_rows()
+            status("进程扫描失败，上次成功："+last_scan+"。请刷新。",True)
+    scan_job=monitor_pool.submit(core.observe,list(rows.values()))
+    receive(scan_job,apply,failed)
 
 def refresh(manual=False):
     global reload_id
@@ -134,7 +157,7 @@ def refresh(manual=False):
             status()
         if manual:
             status("已刷新本地配置")
-        scan()
+        scan(True)
     receive(pool.submit(core.read_cards),apply)
 
 def import_cards():
@@ -534,8 +557,7 @@ def build_editor():
                 "此实例保留原会话。继续旧对话时，新供应商可能收到历史内容。如需隔离，请取消并复制实例。",parent=box):
                 return
             core.save_profile(record,card.id if editing else None,rev)
-            if editing and card.root in active:
-                needs_restart[card.root]=active[card.root]
+
         except InvalidField as exc:
             tuning.book.select(1 if exc.slug else 2)
             if exc.slug:
@@ -689,23 +711,31 @@ def start_card(card,source):
     if entry[0] != card:
         raise core.Problem("本地配置已更改，请刷新后再启动。")
     pid = core.running().get(card.root)
-    if pid and core.focus(pid):
-        return
+    if pid:
+        result=core.focus(pid)
+        if result is True:
+            return "窗口已前置"
+        if result is False:
+            raise core.Problem("窗口仍在后台，请从任务栏定位。")
+    if stopping:
+        raise core.Problem("管理器正在退出。")
     proc=core.launch(entry,source.result()[0],activate=bool(pid))
     deadline=time.monotonic()+12
-    while time.monotonic()<deadline:
-        time.sleep(.5)
+    while not stopping and time.monotonic()<deadline:
+        time.sleep(.35)
         main=core.running().get(card.root)
         if main:
             try:
-                for p in core.psutil.Process(main).children(recursive=True):
-                    if p.name().lower()=="codex.exe" and "app-server" in p.cmdline():
-                        return
+                if pid:
+                    if core.focus(main) is True:
+                        return "窗口已前置"
+                elif core.has_backend(core.psutil.Process(main)):
+                    return "进程已启动，已检测到后台"
             except core.psutil.NoSuchProcess:
                 continue
         if not main and proc.poll() is not None:
             break
-    raise core.Problem("尚未检测到独立后台。请稍候刷新，确认窗口正常后再使用。")
+    raise core.Problem("后台或窗口状态待确认，请查看任务栏。")
 
 batch_timer=None
 resume_queue=False
@@ -784,7 +814,7 @@ def open_one(card,batch=False):
     update_rows()
     def finish(message,failed=False):
         pending.discard(card.id)
-        scan()
+        scan(True)
         if batch:
             plan.in_flight=""
             plan.record(card,message,failed)
@@ -889,7 +919,7 @@ def scope_menu(quit_mode=False):
     menu=tk.Menu(win,tearoff=False)
     for title,targets in [("当前结果",subset),("全部实例",options)]:
         hidden=sum(c.id not in matching for c in targets)
-        batch=[(c,active.get(c.root)) for c in targets]
+        batch=[(c,active.get(c.root),getattr(runtimes.get(c.root),'started',None)) for c in targets]
         menu.add_command(label=f"{action}{title} · {len(targets)} 个（隐藏 {hidden}）",
                          state="normal" if batch else "disabled",
                          command=lambda b=batch:confirm_scope(b,quit_mode))
@@ -913,7 +943,7 @@ def confirm_scope(batch,quit_mode):
     resume_queue=bool(queue) and not plan.paused
     plan.pause(time.monotonic())
     stop_timer()
-    names="、".join(card.name for card,_ in batch[:6])
+    names="、".join(item[0].name for item in batch[:6])
     if not messagebox.askokcancel("确认关闭范围",f"将关闭 {len(batch)} 个运行实例：{names}"+(" 等" if len(batch)>6 else "")+
             f"。\n可能中断任务。确认后有 3 秒撤销，执行时取消 {len(queue)} 个等待项。",parent=win):
         undo_close()
@@ -944,26 +974,27 @@ def undo_close():
 
 
 def close_targets(targets):
-    closing.update(card.id for card,pid in targets)
+    closing.update(card.id for card,_,_ in targets)
     close_results.clear()
     def step(index):
         if stopping:
             return
         if index==len(targets):
-            scan()
+            scan(True)
             schedule()
             update_rows()
             return
-        card,pid=targets[index]
+        card,pid,started=targets[index]
         ribbon(f"正在关闭 {index+1}/{len(targets)} · "+card.name)
         update_rows()
         def finished(error=None):
             closing.discard(card.id)
+            scan(True)
             label=card.name+" · "+(friendly(error) if error else "已退出")
             close_results.append(label)
             status(label,bool(error))
             step(index+1)
-        receive(launch_pool.submit(core.quit_instance,card,pid),finished,finished)
+        receive(launch_pool.submit(core.quit_instance,card,pid,started),finished,finished)
     step(0)
 
 
@@ -971,7 +1002,7 @@ def close_one(card,pid):
     if permit(card)[1] and active.get(card.root)==pid:
         if messagebox.askokcancel("关闭实例",f"确认退出 {card.name}？未完成的任务可能中断。",parent=win):
             stop_timer()
-            close_targets([(card,pid)])
+            close_targets([(card,pid,getattr(runtimes.get(card.root),"started",None))])
     else:
         status("实例状态已变更，请刷新。",True)
 

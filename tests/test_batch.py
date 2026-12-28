@@ -16,7 +16,7 @@ class Batches(AppTest):
         self.assertFalse(g['permit'](cards[3])[0])
         g['update_rows']()
         with patch("tkinter.messagebox.askokcancel",return_value=True),patch("direct.quit_instance") as quit:
-            g['confirm_scope']([(cards[0],100)],True)
+            g['confirm_scope']([(cards[0],100,None)],True)
             self.assertFalse(g['permit'](cards[1])[1])
             g['edit_profile']()
             self.spin(60)

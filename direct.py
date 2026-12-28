@@ -11,7 +11,7 @@ import time
 import tomllib
 from contextlib import closing
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import lru_cache, cached_property
 from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
@@ -49,7 +49,9 @@ class Card:
     error: str = ""
     revision: int = 0
 
-    @property
+    model_ids: tuple = ()
+
+    @cached_property
     def root(self):
         return ROOT / uuid.uuid5(uuid.NAMESPACE_URL, "cc-switch:codex:" + self.id).hex[:16]
 
@@ -183,6 +185,8 @@ def connect():
     db = sqlite3.connect(STORE)
     db.execute("""CREATE TABLE IF NOT EXISTS profiles
                   (id TEXT PRIMARY KEY, data BLOB NOT NULL, revision INTEGER NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS launches
+        (id TEXT PRIMARY KEY, pid INTEGER, started REAL, revision INTEGER, model BLOB)""")
     return db
 
 
@@ -257,7 +261,7 @@ def import_cc():
 
 
 def card_for(ident, data, revision):
-    return Card(ident,data["name"],data["model"],validate(data),len(data["models"]),revision=revision)
+    return Card(ident,data["name"],data["model"],validate(data),len(data["models"]),revision=revision,model_ids=tuple(m["model"] for m in data["models"]))
 
 
 def read_cards(selected=None):
@@ -385,6 +389,60 @@ def running():
     return found
 
 
+@dataclass(frozen=True)
+class Runtime:
+    pid: int
+    started: float
+    backend: bool
+    revision: int | None = None
+    model: str = ""
+
+
+def remember_launch(card,process):
+    blob=win32crypt.CryptProtectData(card.model.encode(),"Co-exdoC",None,None,None,1)
+    with closing(connect()) as db,db:
+        db.execute("INSERT OR REPLACE INTO launches VALUES(?,?,?,?,?)",
+                   (card.id,process.pid,process.create_time(),card.revision,blob))
+
+
+def has_backend(process):
+    for child in process.children(recursive=True):
+        try:
+            if child.name().lower()=="codex.exe" and "app-server" in child.cmdline():
+                return True
+        except (psutil.NoSuchProcess,psutil.AccessDenied):
+            continue
+    return False
+
+
+def observe(cards):
+    live=running()
+    result={}
+    with closing(connect()) as db:
+        revisions=dict(db.execute("SELECT id,revision FROM profiles"))
+        for card in cards:
+            pid=live.get(card.root)
+            if not pid:
+                continue
+            try:
+                proc=psutil.Process(pid)
+                started=proc.create_time()
+                ready=has_backend(proc)
+            except psutil.NoSuchProcess:
+                continue
+            row=db.execute("SELECT revision,model FROM launches WHERE id=? AND pid=? AND started=?",
+                           (card.id,pid,started)).fetchone()
+            revision,model=None,""
+            if row:
+                try:
+                    model=win32crypt.CryptUnprotectData(row[1],None,None,None,1)[1].decode()
+                    revision=row[0]
+                except (pywintypes.error,UnicodeDecodeError):
+                    pass
+            result[card.root]=Runtime(pid,started,ready,revision,model)
+    return result,revisions
+
+
 def retain_settings(path, generated):
     if not path.exists():
         return generated
@@ -467,12 +525,15 @@ def prepare(entry, exe, *, activate=False):
 def launch(entry, exe, *, activate=False):
     # Adapted from AI Multi-Instance's launch_profile.
     args, env = prepare(entry, exe, activate=activate)
-    return subprocess.Popen(args, env=env, cwd=entry[0].root, close_fds=True,
+    proc=subprocess.Popen(args, env=env, cwd=entry[0].root, close_fds=True,
                             creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if not activate:
+        remember_launch(entry[0],psutil.Process(proc.pid))
+    return proc
 
 
-def quit_instance(card, pid):
+def quit_instance(card, pid, started=None):
     """Request a normal quit for this profile only, including when hidden in the tray."""
     import win32gui
     import win32process
@@ -485,6 +546,8 @@ def quit_instance(card, pid):
         raise Problem("实例已重新启动，为避免误关，已跳过。")
     try:
         proc = psutil.Process(pid)
+        if started is not None and started!=proc.create_time():
+            raise Problem("启动时间已变化，已跳过。")
         windows = []
         def visit(hwnd, _):
             if (win32process.GetWindowThreadProcessId(hwnd)[1] == pid
@@ -541,7 +604,7 @@ def quit_instance(card, pid):
 
 def focus(pid):
     user = ctypes.windll.user32
-    focused = False
+    focused = None
     @ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
     def visit(hwnd, _):
         nonlocal focused
@@ -552,7 +615,7 @@ def focus(pid):
             if user.IsIconic(handle):
                 user.ShowWindow(handle, 9)
             user.SetForegroundWindow(handle)
-            focused = True
+            focused = user.GetForegroundWindow()==hwnd
             return False
         return True
     user.EnumWindows(visit, 0)

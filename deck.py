@@ -40,6 +40,7 @@ class Deck(tk.Canvas):
         self.melt=None
         self.pointer=None
         self.hot=self.down=self.key=None
+        self.runtimes={}
         self.permissions={}
         self.actions={}
         self.data=[]
@@ -236,7 +237,7 @@ class Deck(tk.Canvas):
         x1=round(w*.29)
         x2=round(w*.455)
         x3=w-381
-        for x,title in [(47,"实例名称"),(x1,"默认模型"),(x2+5,"运行状态"),(x3+12,"操作")]:
+        for x,title in [(47,"实例名称"),(x1,"启动默认模型"),(x2+5,"运行状态"),(x3+12,"操作")]:
             self.text(x,185,title,12,"muted",True)
         room=round(h)-268
         self.capacity=max(1,int(room//74))
@@ -256,8 +257,11 @@ class Deck(tk.Canvas):
             self.image(67,mid,ui.folder(index))
             self.text(102,mid-11,card.name,15,"ink",True,limit=x1-119)
             self.text(102,mid+13,card.host,12,"muted",limit=x1-119)
-            self.text(x1,mid-11,card.model or "配置异常",13,"ink",True,limit=x2-x1-10)
-            self.text(x1,mid+13,f"{card.count} 个模型" if not card.error else "请检查配置",12,"muted")
+            info=self.runtimes.get(card.root)
+            launched=info.model if info and info.model else "未核对" if pid else card.model
+            secondary=f"下次 {card.model}" if pid and launched!=card.model else f"{card.count} 个模型"
+            self.text(x1,mid-11,launched or "配置异常",13,"ink",True,limit=x2-x1-10)
+            self.text(x1,mid+13,secondary if not card.error else "请检查配置",12,"muted",limit=x2-x1-10)
             tone="good" if stage=="运行中" else "muted" if stage=="未启动" else "alert" if card.error else "accent"
             base="green" if stage=="运行中" else "grey"
             dot=("#26c89a" if self.dark else "#11a77b") if stage=="运行中" else c[tone]
@@ -272,7 +276,7 @@ class Deck(tk.Canvas):
             if pid:
                 self.button("quit"+card.id,x3+148,mid,72,"关闭",lambda a=card,p=pid:self.commands["quit"](a,p),
                             "exit",34,self.permissions.get(card.id,(True,True))[1])
-            title={"等待中":"等待中","准备中":"启动中","运行中":"切回窗口","待重启":"切回窗口","关闭中":"关闭中","不可用":"查看原因"}.get(stage,"启动直连")
+            title={"等待中":"等待中","准备中":"启动中","运行中":"切回窗口","待重启":"切回窗口","关闭中":"关闭中","不可用":"查看原因"}.get(stage,"切回窗口" if pid else "启动直连")
             self.button("launch"+card.id,w-151,mid,104,title,lambda a=card:self.commands["open"](a),"tint",36,card.error or self.permissions.get(card.id,(True,True))[0])
         if not self.visible:
             msg="没有匹配的实例" if self.query.get() else "暂无符合条件的实例" if self.data else "添加供应商或从 CC Switch 导入配置"
