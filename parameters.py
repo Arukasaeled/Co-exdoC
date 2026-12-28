@@ -1,6 +1,7 @@
 """Per-model edits and profile defaults. Only write explicit overrides."""
 import tkinter as tk
 from tkinter import ttk
+from decimal import Decimal
 import re
 
 from controls import Button, px, font
@@ -90,7 +91,10 @@ class Parameters:
             check.grid(row=i//5,column=i%5,sticky="w",padx=(0,px(6)),pady=px(2))
         self.model_hint=label(model,"",12,wraplength=px(405),justify="left")
         self.model_hint.grid(row=7,column=0,columnspan=2,sticky="w",padx=(0,px(105)),pady=(px(4),0))
-        Button(model,"恢复模板",self.restore,kind="quiet",small=True).grid(row=7,column=1,sticky="e")
+        self.restore_button=Button(model,"恢复模板",self.restore,kind="quiet",small=True)
+        self.restore_button.grid(row=7,column=1,sticky="e")
+        self.undo={}
+        self.on_change=lambda:None
         field(options,0,"context","默认上下文 · tokens")
         field(options,1,"compact","自动压缩阈值 · tokens")
         field(options,2,"search","联网搜索",SEARCH)
@@ -101,6 +105,8 @@ class Parameters:
         field(options,7,"stream","断流重试次数")
         label(options,"留空使用 Codex 默认值。窗口支持 128k、1m 等写法。重试仅访问当前供应商。",12,
               wraplength=px(490),justify="left").grid(row=8,column=0,columnspan=2,sticky="w",pady=(px(4),0))
+        for key in ("window","context","input"):
+            self.values[key].trace_add("write",self.preview)
         self.book.bind("<<NotebookTabChanged>>",lambda _:box.area.yview_moveto(0))
 
     def set_values(self,**items):
@@ -113,6 +119,10 @@ class Parameters:
         self.current=""
         self.ids=[]
         self.drafts={}
+        self.undo.clear()
+        self.name.set("")
+        self.target.configure(values=[])
+        self.book.tab(1,state="disabled")
         self.defaults={r["model"]:dict(r) for r in old.get("models",[])}
         cfg=old.get("settings",{})
         p=old.get("transport",{})
@@ -121,13 +131,43 @@ class Parameters:
         self.set_values(context=cfg.get("model_context_window"),compact=cfg.get("model_auto_compact_token_limit"),
                         search=choice(SEARCH,cfg.get("web_search")),detail=choice(DETAIL,cfg.get("model_verbosity")),
                         ws="允许 WebSocket" if old.get("websockets") else "HTTP / SSE",
-                        timeout=("%g"%(p["stream_idle_timeout_ms"]/1000)) if "stream_idle_timeout_ms" in p else "",
+                        timeout=format(Decimal(p["stream_idle_timeout_ms"])/1000,"f") if "stream_idle_timeout_ms" in p else "",
                         request=p.get("request_max_retries"),stream=p.get("stream_max_retries"))
+
+        self.populate()
+
+    def baseline(self,slug):
+        row=self.defaults.get(slug,{})
+        levels=effort_levels(row,self.templates.get(slug,{}))
+        effort=row.get("defaultEffort") or AUTO
+        return dict(alias=row.get("displayName",""),window=str(row.get("contextWindow") or ""),
+                    input=choice(INPUTS,row.get("inputModalities")),fast=choice(FAST,row.get("fast")),
+                    effort=effort,levels=[k for k in EFFORTS if k in levels or k==effort])
+
+    def raw_model(self):
+        raw={k:self.values[k].get() for k in ("alias","input","window","fast","effort")}
+        raw["levels"]=[k for k,v in self.flags.items() if v.get()]
+        return raw
+
+    def changes(self):
+        result=dict(self.drafts)
+        if self.current:
+            result[self.current]=self.raw_model()
+        return {k:v for k,v in result.items() if v!=self.baseline(k) or k in self.undo}
+
+    def snapshot(self):
+        options={k:self.values[k].get() for k in ("context","compact","search","detail","ws","timeout","request","stream")}
+        return options,self.changes()
+
+    def attach(self,templates):
+        changes=self.changes()
+        self.templates=templates
+        self.drafts=changes
+        self.populate()
 
     def remember(self):
         if self.current:
-            self.drafts[self.current]={k:self.values[k].get().strip() for k in ("alias","input","window","fast","effort")}
-            self.drafts[self.current]["levels"]=[k for k,v in self.flags.items() if v.get()]
+            self.drafts[self.current]=self.raw_model()
 
     def update_ids(self,ids):
         if ids==self.ids:
@@ -156,29 +196,47 @@ class Parameters:
         self.name.set(slug)
         self.mark_default()
         self.populate()
+        self.on_change()
 
     def populate(self):
         slug=self.current
         row=self.defaults.get(slug,{})
         src=self.templates.get(slug,{})
-        draft=self.drafts.get(slug)
-        if not draft:
-            types=row.get("inputModalities")
-            draft=dict(alias=row.get("displayName",""),window=row.get("contextWindow",""),
-                       input=choice(INPUTS,types),fast=choice(FAST,row.get("fast")),
-                       effort=row.get("defaultEffort") or AUTO,levels=effort_levels(row,src))
+        draft=self.drafts.get(slug) or self.baseline(slug)
+        self.restore_button.set_action("撤销恢复" if slug in self.undo else "恢复模板")
+
         self.set_values(**{k:v for k,v in draft.items() if k!="levels"})
         for k,var in self.flags.items():
             var.set(k in draft["levels"] or k==draft["effort"])
         self.changed_efforts()
-        default=src.get("context_window")
-        desc=f"内置窗口 {default:,} tokens" if default else "通用文本模板"
-        self.model_hint.configure(text=desc+"。窗口留空继承实例设置。Fast 需供应商支持，使用时可能额外计费。")
+        self.preview()
+
+    def preview(self,*args):
+        if not self.current:
+            self.model_hint.configure(text="")
+            return
+        row=self.defaults.get(self.current,{})
+        template=self.templates.get(self.current,{})
+        own=self.values["window"].get()
+        shared=self.values["context"].get()
+        value=own or shared or template.get("context_window") or "未知"
+        source="模型" if own else "实例" if shared else "模板"
+        features=self.values["input"].get()
+        if features=="跟随模板":
+            features=choice(INPUTS,template.get("input_modalities",["text"]))+"（模板）"
+        self.model_hint.configure(text=f"窗口 {value} · {source}  /  {features}。能力未经供应商验证，Fast 可能额外计费。")
 
     def restore(self):
-        self.defaults.pop(self.current,None)
-        self.drafts.pop(self.current,None)
+        slug=self.current
+        if slug in self.undo:
+            original,self.drafts[slug]=self.undo.pop(slug)
+            if original:
+                self.defaults[slug]=original
+        else:
+            self.undo[slug]=(self.defaults.pop(slug,None),self.raw_model())
+            self.drafts.pop(slug,None)
         self.populate()
+        self.on_change()
 
     def changed_efforts(self):
         items=[AUTO]+[k for k,v in self.flags.items() if v.get()]
@@ -187,49 +245,60 @@ class Parameters:
             self.values["effort"].set(AUTO)
 
     def result(self,ids,settings):
-        self.remember()
-        self.update_ids(ids)
-        val={k:v.get().strip() for k,v in self.values.items()}
-        cfg=settings.copy()
+        options,changes=self.snapshot()
+        return compile_settings(ids,settings,options,self.defaults,self.templates,changes)
+
+
+class InvalidField(Problem):
+    def __init__(self,key,message,slug=None):
+        super().__init__(message)
+        self.key,self.slug=key,slug
+
+
+def compile_settings(ids,settings,values,defaults,templates,changes):
+    def checked(key,label,lo=1,hi=2147483647):
         try:
-            window=number(val["context"],"默认上下文")
-            compact=number(val["compact"],"自动压缩阈值")
-            transport={}
-            for k,out,title in (("request","request_max_retries","请求重试次数"),("stream","stream_max_retries","断流重试次数")):
-                put(transport,out,number(val[k],title,0,100))
-            seconds=number(val["timeout"],"流式空闲超时",1,86400)
-            if seconds:
-                transport["stream_idle_timeout_ms"]=seconds*1000
-        except Problem:
-            self.book.select(2)
-            raise
-        put(cfg,"web_search",SEARCH[val["search"]])
-        put(cfg,"model_verbosity",DETAIL[val["detail"]])
-        put(cfg,"model_context_window",window)
-        put(cfg,"model_auto_compact_token_limit",compact)
-        selected=[]
-        for slug in ids:
-            row=dict(self.defaults.get(slug,{"model":slug}))
-            src=self.templates.get(slug,{})
-            if slug in self.drafts:
-                draft=self.drafts[slug]
-                try:
-                    own=number(draft["window"],"模型上下文")
-                except Problem:
-                    self.book.select(1)
-                    self.switch(slug)
-                    raise
-                put(row,"contextWindow",own)
-                put(row,"displayName",draft["alias"])
-                put(row,"inputModalities",INPUTS[draft["input"]])
-                put(row,"fast",FAST[draft["fast"]])
-                put(row,"defaultEffort",None if draft["effort"]==AUTO else draft["effort"])
-                if set(draft["levels"])!=set(effort_levels(row,src)):
-                    row["allowedEfforts"]=draft["levels"]
-            effective=row.get("contextWindow") or window or src.get("context_window")
-            if effective and compact and compact>=int(effective):
-                self.book.select(2)
-                raise Problem(f"自动压缩阈值应小于 {slug} 的上下文窗口（{int(effective):,}）。")
-            selected.append(row)
-        put(cfg,"model_reasoning_effort",selected[0].get("defaultEffort") if len(selected)==1 else None)
-        return selected,cfg,transport,val["ws"]=="允许 WebSocket"
+            return number(values[key],label,lo,hi)
+        except Problem as exc:
+            raise InvalidField(key,str(exc)) from None
+    window=checked("context","默认上下文")
+    compact=checked("compact","自动压缩阈值")
+    transport={}
+    put(transport,"request_max_retries",checked("request","请求重试次数",0,100))
+    put(transport,"stream_max_retries",checked("stream","断流重试次数",0,100))
+    seconds=values["timeout"].strip()
+    if seconds:
+        if not re.fullmatch(r"[0-9]{1,5}(?:\.[0-9]{1,3})?",seconds) or not 0<Decimal(seconds)<=86400:
+            raise InvalidField("timeout","超时应大于 0 且不超过 86400 秒，最多三位小数。")
+        transport["stream_idle_timeout_ms"]=int(Decimal(seconds)*1000)
+    cfg=settings.copy()
+    for k,v in (("web_search",SEARCH[values["search"]]),("model_verbosity",DETAIL[values["detail"]]),
+                ("model_context_window",window),("model_auto_compact_token_limit",compact)):
+        put(cfg,k,v)
+    selected=[]
+    limits=[]
+    for slug in ids:
+        row=dict(defaults.get(slug,{"model":slug}))
+        src=templates.get(slug,{})
+        if slug in changes:
+            draft=changes[slug]
+            try:
+                own=number(draft["window"],"模型上下文")
+            except Problem as exc:
+                raise InvalidField("window",str(exc),slug) from None
+            put(row,"contextWindow",own)
+            put(row,"displayName",draft["alias"].strip())
+            put(row,"inputModalities",INPUTS[draft["input"]])
+            put(row,"fast",FAST[draft["fast"]])
+            put(row,"defaultEffort",None if draft["effort"]==AUTO else draft["effort"])
+            if set(draft["levels"])!=set(effort_levels(row,src)):
+                row["allowedEfforts"]=draft["levels"]
+        effective=row.get("contextWindow") or window or src.get("context_window")
+        if effective:
+            limits.append((int(effective),slug))
+        selected.append(row)
+    if limits and compact and compact>=min(limits)[0]:
+        limit,slug=min(limits)
+        raise InvalidField("compact",f"自动压缩阈值应小于 {slug} 的上下文窗口（{limit:,}）。")
+    put(cfg,"model_reasoning_effort",selected[0].get("defaultEffort") if len(selected)==1 else None)
+    return selected,cfg,transport,values["ws"]=="允许 WebSocket"

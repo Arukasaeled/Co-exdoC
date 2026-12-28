@@ -21,7 +21,7 @@ class AppTest(TestCase):
             self.addCleanup(p.stop)
         self.g=runpy.run_path("launcher.pyw")["main"].__globals__
         self.source=Future()
-        self.g['model_source']=lambda:self.source
+        self.g['model_source']=lambda *args:self.source
         with patch.object(tk.Tk,"mainloop",lambda w:None):
             self.g['main']()
         self.w=self.g['win']
@@ -33,6 +33,7 @@ class AppTest(TestCase):
     def spin(self,ms=40):
         self.w.after(ms,self.w.quit)
         tk.Misc.mainloop(self.w)
+        self.w.update_idletasks()
 
     def finish(self):
         if not self.g["stopping"]:

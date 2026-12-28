@@ -7,7 +7,8 @@ from tkinter import messagebox
 from concurrent.futures import ThreadPoolExecutor
 
 import direct as core
-from parameters import Parameters
+from parameters import Parameters, InvalidField
+from draft import Selection
 import frost
 from deck import Deck, initial_theme, LIGHT, DARK
 from tkinter import ttk
@@ -73,9 +74,9 @@ def discover():
 
 discovery=None
 
-def model_source():
+def model_source(force=False):
     global discovery
-    if discovery is None or (discovery.done() and (discovery.exception() or not discovery.result()[0].is_file())):
+    if force or discovery is None or (discovery.done() and (discovery.exception() or not discovery.result()[0].is_file())):
         discovery=pool.submit(discover)
     return discovery
 
@@ -146,14 +147,22 @@ def import_cards():
 
 sheet=None
 
-def close_sheet(saved=False):
+def close_sheet(saved=False,exiting=False):
     global sheet
     if sheet is None:
-        return
+        return True
     previous=sheet
-    if previous is editor_box and not saved and previous.dirty():
-        if not messagebox.askokcancel("放弃更改","有未保存的设置。确定放弃并返回实例列表？",parent=win):
-            return
+    if previous is editor_box and not saved:
+        if previous.saving:
+            previous.feedback("正在保存，请等待写入完成。")
+            return False
+        if previous.dirty():
+            choice=messagebox.askyesnocancel("未保存的实例设置","是否保存后离开？\n选择“否”放弃更改，选择“取消”继续编辑。",parent=win)
+            if choice is None:
+                return False
+            if choice:
+                previous.save(exiting)
+                return False
     sheet=None
     home.focus_set()
     if previous is editor_box:
@@ -161,6 +170,15 @@ def close_sheet(saved=False):
         previous.place_configure(relx=1)
     else:
         previous.destroy()
+    return True
+
+
+def request_exit():
+    if (closing or queue or pending or exit_timer) and not messagebox.askokcancel(
+            "退出管理器","退出将取消倒计时和未开始的队列。已发出的请求仍可能完成。确定退出？",parent=win):
+        return
+    if close_sheet(exiting=True):
+        shutdown()
 
 def dialog(title,form=False):
     global sheet
@@ -233,6 +251,12 @@ def build_editor():
     old,settings,headers,models={},{},{},{}
     rev=0
     editing=False
+    box.saving=False
+    box.session=0
+    selection=Selection()
+    box.selection=selection
+    box.network=None
+    syncing=False
     subtitle=label(panel,"",12,muted)
     subtitle.pack(fill="x")
 
@@ -272,12 +296,14 @@ def build_editor():
     field("header","额外请求头 JSON",secret=True)
     model=field("model","默认模型",choices=[])
     model.configure(state="normal")
-    field("extra","其他模型（逗号分隔）")
+    extra=field("extra","其他模型（逗号分隔）")
+    box.values=values
     hint=label(form,"",12,muted,wraplength=px(505),justify="left")
     hint.grid(row=6,column=0,columnspan=2,sticky="w",pady=px(5))
 
     error=label(panel,"",12,palette["alert"],wraplength=px(505),justify="left")
     error.pack(fill="x",pady=px(7))
+    box.feedback=lambda text:error.configure(text=text)
     actions=tk.Frame(panel,bg=paper)
     actions.pack(fill="x")
     offered=[]
@@ -306,59 +332,111 @@ def build_editor():
             scroll.pack_forget()
     choices.configure(yscrollcommand=scroll_models)
     choices.pack(side="left",fill="both",expand=True)
+    box.choices=choices
+    box.keyword=keyword
+    box.shown=shown
+    last_lines=[]
     def selected_ids():
-        rest=values["extra"].get().replace("，",",").split(",")
-        return list(dict.fromkeys(s.strip() for s in [values["model"].get(),*rest] if s.strip()))
-    def select_models(ids):
-        values["model"].set(ids[0] if ids else "")
-        values["extra"].set(", ".join(ids[1:]))
-        tuning.update_ids(ids)
+        return selection.project(values["model"].get(),values["extra"].get())
+    def select_models(ids,manual=True):
+        nonlocal syncing
+        selection.replace(ids)
+        if manual:
+            selection.touched=True
+        syncing=True
+        values["model"].set(selection.default)
+        values["extra"].set(", ".join(selection.enabled[1:]))
+        syncing=False
+        tuning.update_ids(selection.enabled)
+        show_choices()
     def selection_changed(*args):
-        if not getattr(box,"sync_job",None):
-            def sync():
-                box.sync_job=None
-                if sheet is box and models:
-                    tuning.update_ids(selected_ids())
-                    show_choices()
-            box.sync_job=box.after_idle(sync)
+        if not syncing and sheet is box:
+            selection.touched=True
+    def sync_fields(*args):
+        if not syncing and sheet is box and values["model"].get().strip() and selected_ids()!=selection.enabled:
+            select_models(selected_ids(),False)
     def show_choices(*args):
+        if sheet is not box:
+            return
         needle=keyword.get().strip().casefold()
-        picked=set(selected_ids())
-        shown[:]=[slug for slug in offered if needle in slug.casefold()]
+        picked=set(selection.enabled)
+        options=list(dict.fromkeys([*offered,*selection.enabled]))
+        items=[slug for slug in options if needle in slug.casefold()]
+        focus=selection.focused
+        if shown and choices.size():
+            pos=choices.index("active")
+            if 0<=pos<len(shown):
+                focus=shown[pos]
         top=choices.yview()[0]
-        choices.delete(0,"end")
-        if shown:
-            choices.insert("end",*(("☑  " if slug in picked else "☐  ")+slug for slug in shown))
-            choices.yview_moveto(top if not args else 0)
-        box.heading.configure(text=("供应商模型" if remote else "本机模型")+"  ·  "+str(len(offered)))
-        box.summary.configure(text=f"已选 {len(picked)} 个 · 勾选启用，点名称调参数")
+        changed=tuning.changes()
+        lines=[("☑  " if slug in picked else "☐  ")+
+               ("★ " if slug==selection.default else "")+
+               ("› " if slug==tuning.current else "")+("* " if slug in changed else "")+slug for slug in items]
+        if items!=shown:
+            choices.delete(0,"end")
+            if lines:
+                choices.insert("end",*lines)
+        else:
+            for i,(a,b) in enumerate(zip(last_lines,lines)):
+                if a!=b:
+                    choices.delete(i)
+                    choices.insert(i,b)
+        last_lines[:]=lines
+        shown[:]=items
+        choices.selection_clear(0,"end")
+        if items:
+            idx=items.index(focus) if focus in items else 0
+            selection.focused=items[idx]
+            choices.selection_set(idx)
+            choices.activate(idx)
+            choices.yview_moveto(0 if args else top)
+            if args or choices.focus_get()==choices:
+                choices.see(idx)
+        box.heading.configure(text=("供应商返回" if remote else "本机模板")+"  "+str(len(shown))+" / "+str(len(options)))
+        box.summary.configure(text=f"启用 {len(picked)}  ·  ★ 默认   › 编辑   * 已改" if items else "无匹配，可在连接设置手填模型 ID")
     def choose(event):
-        if not shown or not models:
+        mouse=event.type==tk.EventType.ButtonPress
+        if not shown:
             return "break"
-        idx=choices.nearest(event.y) if event.type==tk.EventType.ButtonPress else choices.index("active")
-        if idx>=len(shown):
+        idx=choices.nearest(event.y) if mouse else choices.index("active")
+        if not 0<=idx<len(shown):
             return "break"
-        if event.type==tk.EventType.ButtonPress:
+        if mouse:
             bounds=choices.bbox(idx)
             if not bounds or event.y>=bounds[1]+bounds[3]:
                 return "break"
         slug=shown[idx]
+        selection.focused=slug
+        choices.activate(idx)
+        choices.selection_clear(0,"end")
+        choices.selection_set(idx)
+        choices.focus_set()
+        browse=(mouse and event.x>px(26)) or event.keysym=="Return"
         picked=selected_ids()
-        configure=event.type==tk.EventType.ButtonPress and event.x>px(26)
-        if slug in picked and not configure:
+        if slug not in picked and browse:
+            if not messagebox.askokcancel("启用并编辑",f"{slug}\n尚未启用。确认后加入此实例并打开参数页。",parent=box):
+                return "break"
+        if slug in picked and not browse:
+            if slug==selection.default and not messagebox.askokcancel("移除默认模型",
+                    ("将改用 "+picked[1]+" 作为默认模型。" if len(picked)>1 else "将清空模型列表，保存前需选择默认模型。"),parent=box):
+                return "break"
             picked.remove(slug)
         elif slug not in picked:
             picked.append(slug)
         select_models(picked)
-        if configure:
+        if browse:
             tuning.switch(slug)
             tuning.book.select(1)
-        choices.activate(idx)
-        choices.selection_set(idx)
-        choices.focus_set()
         return "break"
     choices.bind("<Button-1>",choose)
     choices.bind("<space>",choose)
+    choices.bind("<Return>",choose)
+    choices.bind("<ButtonRelease-1>",lambda e:"break")
+    def focus_changed(event):
+        idx=choices.index("active")
+        if 0<=idx<len(shown):
+            selection.focused=shown[idx]
+    choices.bind("<KeyRelease>",focus_changed)
     keyword.trace_add("write",show_choices)
     def use_models(names,online):
         nonlocal remote
@@ -366,29 +444,21 @@ def build_editor():
         offered[:]=names
         model.configure(values=names)
         keyword.set("")
-    def default_changed(event):
-        slug=values["model"].get().strip()
-        picked=selected_ids()
-        if slug and prior[0] and prior[0]!=slug:
-            picked.append(prior[0])
-        values["extra"].set(", ".join(s for s in dict.fromkeys(picked) if s!=slug))
-    prior=[""]
-    def remember_default(*args):
-        prior[0]=values["model"].get().strip()
-    model.configure(postcommand=remember_default)
-    model.bind("<FocusIn>",remember_default)
-    model.bind("<<ComboboxSelected>>",default_changed)
+    for field_widget in (model,extra):
+        field_widget.bind("<FocusOut>",sync_fields)
+        field_widget.bind("<Return>",sync_fields)
+    model.bind("<<ComboboxSelected>>",sync_fields)
+    tuning.on_change=show_choices
+
     def invalidate(*args):
         nonlocal request_id
         request_id+=1
-        fetch.set_action("获取模型",not models)
+        fetch.set_action("获取模型")
         if remote:
             use_models(list(models),False)
             connection_tip.set("连接信息已更改，请重新获取或手动填写模型。")
     def fetch_list():
         nonlocal request_id
-        if not models:
-            return
         try:
             credentials=core.connection_fields({k:v.get().strip() for k,v in values.items()},old)
         except json.JSONDecodeError:
@@ -406,7 +476,7 @@ def build_editor():
                 return
             prefix,names=result
             values["url"].set(prefix)
-            preserve=bool(old) or snapshot()[1]!=box.saved_state[1]
+            preserve=bool(old) or selection.touched or bool(tuning.changes())
             keep=[s for s in selected_ids() if s in names or preserve]
             if not keep:
                 keep=[next((s for s in names if s in models),names[0])]
@@ -419,13 +489,14 @@ def build_editor():
             if request_id==which:
                 fetch.set_action("获取模型")
                 error.configure(text=friendly(exc))
-        receive(network_pool.submit(core.fetch_models,*credentials),completed,failed,box)
+        box.network=network_pool.submit(core.fetch_models,*credentials)
+        receive(box.network,completed,failed,box)
     fetch=button(form,"获取模型",fetch_list,True,small=True)
     fetch.grid(row=2,column=1,sticky="e")
     for k in ("url","key","header"):
         values[k].trace_add("write",invalidate)
-    def save():
-        if not models or sheet is not box:
+    def save(exiting=False):
+        if box.saving or sheet is not box:
             return
         data={k:v.get().strip() for k,v in values.items()}
         if not data["name"] or not data["model"]:
@@ -458,6 +529,13 @@ def build_editor():
             core.save_profile(record,card.id if editing else None,rev)
             if editing and card.root in active:
                 needs_restart[card.root]=active[card.root]
+        except InvalidField as exc:
+            tuning.book.select(1 if exc.slug else 2)
+            if exc.slug:
+                tuning.switch(exc.slug)
+            error.configure(text=str(exc))
+            tuning.inputs[exc.key].focus_set()
+            return
         except json.JSONDecodeError:
             error.configure(text="请求头 JSON 格式不正确。")
             return
@@ -465,6 +543,9 @@ def build_editor():
             error.configure(text=friendly(exc))
             return
         close_sheet(saved=True)
+        if exiting:
+            shutdown()
+            return
         refresh()
         status(("已保存。请先保存工作，再关闭并重新启动此实例。" if card.root in active else "已保存，下次启动时应用。") if editing else "已创建独立实例。点击「启动直连」即可打开。")
     submit=button(actions,"保存配置",save,True)
@@ -475,62 +556,74 @@ def build_editor():
     values["model"].trace_add("write",selection_changed)
     values["extra"].trace_add("write",selection_changed)
     def snapshot():
-        data={k:v.get() for k,v in values.items() if k not in ("key","header")}
-        if not models:
-            return data,None
-        ids=selected_ids()
-        try:
-            params=tuning.result(ids,settings) if ids else None
-        except core.Problem:
-            params="invalid"
-        return data,params
+        return ({k:v.get() for k,v in values.items() if k not in ("key","header")},tuning.snapshot())
     def dirty():
         return bool(values["key"].get() or values["header"].get() or snapshot()!=box.saved_state)
     box.dirty=dirty
+    retry=button(actions,"重试目录",lambda:load_templates(True),small=True)
     def reset():
-        nonlocal old,headers,models
+        nonlocal old,headers,models,request_id
+        box.session+=1
+        request_id+=1
+        if box.network:
+            box.network.cancel()
+        retry.pack_forget()
         old,headers,models={},{},{}
         tuning.load({},{})
+        selection.replace([])
+        selection.touched=False
+        selection.focused=""
         use_models([],False)
+        shown.clear()
+        choices.delete(0,"end")
         for var in values.values():
             var.set("")
         error.configure(text="")
+    def load_templates(force=False):
+        epoch=box.session
+        retry.pack_forget()
+        def failed(exc):
+            if epoch!=box.session or sheet is not box:
+                return
+            error.configure(text="本机模板不可用。可手填模型并保存，启动前需恢复客户端。")
+            retry.pack(side="left")
+        def ready(result):
+            nonlocal models
+            if epoch!=box.session or sheet is not box:
+                return
+            _,models=result
+            if not models:
+                failed(None)
+                return
+            tuning.attach(models)
+            if not remote:
+                use_models(list(dict.fromkeys([*models,*selection.enabled])),False)
+            if selection.recommend(models):
+                select_models(selection.enabled,False)
+                box.saved_state[0]["model"]=selection.default
+            if force:
+                error.configure(text="")
+        receive(model_source(force),ready,failed,box)
     def begin(selected,duplicate,data,revision):
         nonlocal old,headers,models,card,settings,editing,rev
+        reset()
         card,old,rev=selected,data,revision
         editing=bool(card and not duplicate)
-        box.title.configure(text="编辑供应商" if editing else "复制为独立实例" if duplicate else "添加供应商")
+        box.title.configure(text=("编辑 · "+ui.fit(card.name,font(21,True),px(385))) if editing else "复制为新实例" if duplicate else "新建实例")
         connection_tip.set("完整退出此实例并重新启动后应用更改。" if editing else
-                          "沿用接口和凭据，不复制会话。" if duplicate else "填写 Base URL 和密钥后获取模型，或直接填写模型 ID。")
+                          "沿用接口和凭据，使用独立的空白会话库。" if duplicate else "本机模板仅供参考。可手填模型 ID 或向供应商获取。")
         settings=old.get("settings",{}).copy()
         headers=old.get("headers",{})
         hint.configure(text=(f"密钥与 {len(headers)} 个请求头留空沿用，填写 {{}} 清空请求头。更改地址需重填密钥。" if old else "无额外请求头时可留空。"))
+        tuning.load(old,{})
         values["name"].set(old.get("name","")+(" 副本" if duplicate else ""))
         values["url"].set(old.get("url","https://"))
-        values["extra"].set(", ".join(r["model"] for r in old.get("models",[]) if r["model"]!=old.get("model")))
-        title="保存配置" if editing else "创建实例"
+        select_models([old.get("model","")]+[r["model"] for r in old.get("models",[])],False)
+        selection.touched=False
         box.saved_state=snapshot()
-        fetch.set_action("获取模型",True)
-        def ready(result):
-            nonlocal models
-            if old is not data:
-                return
-            original=box.saved_state[0]
-            _,models=result
-            tuning.load(old,models)
-            use_models(list(dict.fromkeys([*(m["model"] for m in old.get("models",[])),*models])),False)
-            fetch.set_action("获取模型")
-            values["model"].set(old.get("model","gpt-6.3-astra" if "gpt-6.3-astra" in models else next(iter(models))))
-            tuning.update_ids(selected_ids())
-            box.saved_state=({**original,"model":values["model"].get()},snapshot()[1])
-            submit.set_action(title)
-        def failed(exc):
-            if old is data:
-                error.configure(text=friendly(exc))
-        source=model_source()
-        if not source.done() or source.exception():
-            submit.set_action("加载模型",True)
-        receive(source,ready,failed,box)
+        fetch.set_action("获取模型")
+        submit.set_action("保存配置" if editing else "创建实例")
+        load_templates()
         box.area.yview_moveto(0)
         name.focus_set()
     box.reset=reset
@@ -847,6 +940,8 @@ def warm(size,dark,done):
 def shutdown():
     global stopping
     stopping=True
+    for token in win.tk.splitlist(win.tk.call('after','info')):
+        win.after_cancel(token)
     for worker in workers:
         worker.shutdown(wait=False,cancel_futures=True)
     win.destroy()
@@ -895,7 +990,7 @@ def main():
     update_rows()
     home.begin(px(990),px(564))
     status("正在加载实例和检查进程…")
-    win.protocol("WM_DELETE_WINDOW",shutdown)
+    win.protocol("WM_DELETE_WINDOW",request_exit)
     win.deiconify()
     win.update_idletasks()
     win.attributes("-alpha",1.0)
