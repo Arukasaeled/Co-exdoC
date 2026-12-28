@@ -9,7 +9,8 @@ import sqlite3
 import subprocess
 import time
 import tomllib
-from contextlib import closing
+from contextlib import closing, contextmanager
+import msvcrt
 from dataclasses import dataclass
 from functools import lru_cache, cached_property
 from pathlib import Path
@@ -345,11 +346,11 @@ def catalog(exe, models, default_window=None):
     return {"models": out}
 
 
-def config(card, cfg, p, key, folder):
+def config(card, cfg, p, key, folder, filename='models.json'):
     # Allow only model settings. No proxy, command, hook or MCP settings from the main instance.
     secrets = {PREFIX + "KEY": key}
     top = {"model_provider": "direct", "model": card.model,
-           "model_catalog_json": str(folder / "models.json"), "cli_auth_credentials_store": "file"}
+           "model_catalog_json": str(folder / filename), "cli_auth_credentials_store": "file"}
     for k in TOP_SETTINGS:
         if k in cfg:
             top[k] = cfg[k]
@@ -451,33 +452,97 @@ def retain_settings(path, generated):
     managed = tomllib.loads(generated)
     if any(k in old for k in ("openai_base_url", "chatgpt_base_url", "profile", "profiles", "sqlite_home")):
         raise Problem("独立配置出现其他服务或数据目录覆盖，请检查 config.toml。")
-    if all(old.get(k) == v for k,v in managed.items()) and not any(
-            k in old and k not in managed for k in TOP_SETTINGS):
+    providers=old.get("model_providers",{})
+    direct=providers.get("direct",{})
+    supported=set(managed["model_providers"]["direct"])|set(TRANSPORT)|{"env_http_headers"}
+    unknown=set(direct)-supported
+    if unknown or any(not str(v).startswith(PREFIX+"HEADER_") for v in direct.get("env_http_headers",{}).values()):
+        raise Problem("direct 表含自定义字段 "+", ".join(sorted(unknown) or ["env_http_headers"])+"。已停止，原文件未改动。")
+    policy=old.get("shell_environment_policy",{})
+    exclusions=list(dict.fromkeys([*policy.get("exclude",[]),PREFIX+"*"]))
+    managed["model_providers"]={**providers,**managed["model_providers"]}
+    managed["shell_environment_policy"]={**policy,"exclude":exclusions}
+    expected={**{k:v for k,v in old.items() if k not in TOP_SETTINGS},**managed}
+    if expected==old:
         return old_text
-    # Keep the client's top-level preferences (including notify) and unrelated sections.
-    owned=set(TOP_SETTINGS) | set(managed)
-    keep=[]
-    section=None
+    # Reuse the original policy header and preserve other providers verbatim.
+    if "shell_environment_policy" in old:
+        generated=generated.split("\n[shell_environment_policy]")[0]+"\n"
+    top,sections=[],[]
+    section=()
     block=""
     for line in old_text.splitlines(keepends=True):
         block+=line
         try:
-            keys=tomllib.loads(block)
+            parsed=tomllib.loads(block)
         except tomllib.TOMLDecodeError:
-            continue  # part of a multiline value
+            continue
         if block.lstrip().startswith("["):
-            section=next(iter(keys))
-        if section not in owned and (section or not owned.intersection(keys)):
-            keep.append(block)
+            section=()
+            while isinstance(parsed,dict) and parsed:
+                k,parsed=next(iter(parsed.items()))
+                section+=k,
+            if section==("shell_environment_policy",):
+                sections.append(block.rstrip()+"\nexclude = "+json.dumps(exclusions,ensure_ascii=False)+"\n")
+                block=""
+                continue
+        if not section:
+            if not (set(TOP_SETTINGS)|set(managed)).intersection(parsed):
+                top.append(block)
+        elif section[:2]!=("model_providers","direct") and not (
+                section==("shell_environment_policy",) and "exclude" in parsed):
+            sections.append(block)
         block=""
-    # Preferences must precede generated tables. Put user sections after them.
-    split=next((i for i,s in enumerate(keep) if s.lstrip().startswith("[")),len(keep))
-    result="".join(keep[:split]).rstrip()+"\n"+generated+"\n"+"".join(keep[split:])
-    check = tomllib.loads(result)
-    if check!={**{k:v for k,v in old.items() if k not in owned},**managed}:
-        raise Problem("无法保留独立配置，请检查 config.toml。")
-    return result
+    result="".join(top).rstrip()+"\n"+generated+"\n"+"".join(sections)
+    try:
+        if tomllib.loads(result)==expected:
+            return result
+    except tomllib.TOMLDecodeError:
+        pass
+    raise Problem("自定义 TOML 结构与托管字段冲突，已保留原文件，请检查 config.toml。")
 
+
+@contextmanager
+def launch_lock(root):
+    if not root.resolve().is_relative_to(ROOT.resolve()):
+        raise Problem("实例目录超出管理范围。")
+    root.mkdir(parents=True,exist_ok=True)
+    with (root/".launch.lock").open("a+b") as lock:
+        lock.seek(0)
+        try:
+            msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
+        except OSError:
+            raise Problem("另一个管理器正在启动此实例。") from None
+        try:
+            yield
+        finally:
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(),msvcrt.LK_UNLCK,1)
+
+
+def publish(folder,filename,content,models):
+    """Only the final TOML replacement makes the immutable catalog live."""
+    path=folder/"config.toml"
+    content=retain_settings(path,content)
+    catalog_path=folder/filename
+    if Path(tomllib.loads(content)["model_catalog_json"])!=catalog_path:
+        raise Problem("模型目录引用不匹配。")
+    tmp=folder/(filename+".toml.new")
+    staging=folder/(filename+".new")
+    installed=False
+    try:
+        staging.write_text(json.dumps(models,ensure_ascii=False),encoding="utf-8")
+        tmp.write_text(content,encoding="utf-8")
+        staging.replace(catalog_path)
+        installed=True
+        tmp.replace(path)
+    except OSError:
+        if installed:
+            catalog_path.unlink(missing_ok=True)
+        raise
+    finally:
+        staging.unlink(missing_ok=True)
+        tmp.unlink(missing_ok=True)
 
 def prepare(entry, exe, *, activate=False):
     card, cfg, p, key, models = entry
@@ -499,11 +564,12 @@ def prepare(entry, exe, *, activate=False):
         effective.pop("model_context_window",None)
     if len(models)>1 and any(row.get("defaultEffort") for row in models):
         effective.pop("model_reasoning_effort",None)
-    content, secrets = config(card, effective, p, key, folder)
+    filename=f"models-r{card.revision}-{uuid.uuid4().hex}.json"
+    content, secrets = config(card, effective, p, key, folder,filename)
     env.update(secrets)
     args = [str(exe), *[arg.format(profile=root) for arg in launch["args"]]]
     if activate:
-        if root not in running() or tomllib.loads((folder/"config.toml").read_text(encoding="utf-8"))["model_providers"] != tomllib.loads(content)["model_providers"]:
+        if root not in running() or tomllib.loads((folder/"config.toml").read_text(encoding="utf-8"))["model_providers"]["direct"] != tomllib.loads(content)["model_providers"]["direct"]:
             raise Problem("供应商已变更或实例已退出，请从托盘彻底退出对应实例并刷新。")
         return args, env
     model_data = catalog(exe, models, cfg.get("model_context_window"))
@@ -513,25 +579,34 @@ def prepare(entry, exe, *, activate=False):
         path.mkdir(exist_ok=True, parents=True)
     if (folder / 'auth.json').exists():
         raise Problem("该独立目录已有登录凭据。为避免混用，已停止启动。")
-    content = retain_settings(folder / "config.toml", content)
-    for filename, body in (("models.json", json.dumps(model_data, ensure_ascii=False)), ("config.toml", content)):
-        path = folder / filename
-        tmp = path.with_suffix(".new")
-        tmp.write_text(body, encoding="utf-8")
-        tmp.replace(path)
+    # Repeated starts with the same revision and identical catalog need no new file.
+    existing=folder/"config.toml"
+    if existing.exists():
+        previous=Path(tomllib.loads(existing.read_text(encoding="utf-8-sig")).get("model_catalog_json",""))
+        if (previous.parent==folder and previous.name.startswith(f"models-r{card.revision}-")
+                and previous.is_file() and previous.read_text(encoding="utf-8")==json.dumps(model_data,ensure_ascii=False)):
+            content,_=config(card,effective,p,key,folder,previous.name)
+            if retain_settings(existing,content)==existing.read_text(encoding="utf-8-sig"):
+                return args,env
+            content,_=config(card,effective,p,key,folder,filename)
+    publish(folder,filename,content,model_data)
     return args, env
 
 
 def launch(entry, exe, *, activate=False):
     # Adapted from AI Multi-Instance's launch_profile.
-    args, env = prepare(entry, exe, activate=activate)
-    proc=subprocess.Popen(args, env=env, cwd=entry[0].root, close_fds=True,
-                            creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
-                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    if not activate:
-        remember_launch(entry[0],psutil.Process(proc.pid))
-    return proc
-
+    card=entry[0]
+    with launch_lock(card.root):
+        current=read_cards(card.id)
+        if current[0].revision!=card.revision:
+            raise Problem("配置版本已变化，未启动旧版本。")
+        args,env=prepare(current,exe,activate=activate)
+        proc=subprocess.Popen(args,env=env,cwd=card.root,close_fds=True,
+                               creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
+                               stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        if not activate:
+            remember_launch(card,psutil.Process(proc.pid))
+        return proc
 
 def quit_instance(card, pid, started=None):
     """Request a normal quit for this profile only, including when hidden in the tray."""
