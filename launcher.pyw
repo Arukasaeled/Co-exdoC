@@ -12,15 +12,10 @@ import frost
 from deck import Deck, initial_theme, LIGHT, DARK
 from tkinter import ttk
 
-ctypes.windll.user32.SetProcessDPIAware()
-ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Co-exdoC.Launcher")
-win = tk.Tk()
-win.withdraw()
-win.attributes("-alpha",0.0)
-win.title("Co-exdoC   ·   多开管理器")
+
+
 import controls as ui
 from controls import Button as button, px, font, PAPER as paper, ACCENT as accent, MUTED as muted, INK as ink, LINE as rule
-ui.setup(win)
 
 def load_logo():
     # Use the PNG frames in the Windows icon at their native DPI.
@@ -33,13 +28,8 @@ def load_logo():
     win.iconphoto(True, *images.values())
     return images[min(images, key=lambda size: abs(size - px(48)))]
 
-logo = load_logo()
+stopping=False
 
-win.geometry(f"{px(990)}x{px(564)}")
-win.minsize(px(865),px(422))
-win.configure(bg=ui.BG)
-pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="direct")
-launch_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="start")
 rows = {}
 pending = set()
 closing = set()
@@ -62,8 +52,11 @@ def status(text="",bad=False):
     home.notice(text,bad)
     notice_job=win.after(7000,status) if text and not bad else None
 
-def receive(job, ok, fail=None, owner=win):
+def receive(job, ok, fail=None, owner=None):
     """Only the Tk thread may touch widgets."""
+    if stopping or job.cancelled():
+        return
+    owner=owner or win
     if not job.done():
         owner.after(25,receive,job,ok,fail,owner)
     elif job.exception():
@@ -78,11 +71,11 @@ def discover():
     exe=core.app_path()
     return exe,core.templates(exe)
 
-discovery=pool.submit(discover)
+discovery=None
 
 def model_source():
     global discovery
-    if discovery.done() and (discovery.exception() or not discovery.result()[0].is_file()):
+    if discovery is None or (discovery.done() and (discovery.exception() or not discovery.result()[0].is_file())):
         discovery=pool.submit(discover)
     return discovery
 
@@ -119,7 +112,7 @@ def scan():
         if result!=active:
             active=result
             update_rows()
-    scan_job=pool.submit(core.running)
+    scan_job=monitor_pool.submit(core.running)
     receive(scan_job,apply)
 
 def refresh(manual=False):
@@ -133,6 +126,8 @@ def refresh(manual=False):
         rows.update((card.id,card) for card in cards)
         update_rows()
 
+        if home.message.startswith("正在加载实例"):
+            status()
         if manual:
             status("已刷新本地配置")
         scan()
@@ -424,7 +419,7 @@ def build_editor():
             if request_id==which:
                 fetch.set_action("获取模型")
                 error.configure(text=friendly(exc))
-        receive(pool.submit(core.fetch_models,*credentials),completed,failed,box)
+        receive(network_pool.submit(core.fetch_models,*credentials),completed,failed,box)
     fetch=button(form,"获取模型",fetch_list,True,small=True)
     fetch.grid(row=2,column=1,sticky="e")
     for k in ("url","key","header"):
@@ -574,7 +569,7 @@ def view_link():
         def failed(e):
             reader.set_action("读取")
             info.configure(text=friendly(e),fg=palette["alert"])
-        receive(pool.submit(preview,address.get()),rendered,failed,box)
+        receive(preview_pool.submit(preview,address.get()),rendered,failed,box)
 
     def copy_selection():
         if output.tag_ranges("sel"):
@@ -836,49 +831,81 @@ def wheel_scroll(e):
 
 
 editor_box=None
-ttk.Style(win).theme_use("clam")
-appearance(initial_theme())
+
+
 def warm(size,dark,done):
-    receive(pool.submit(frost.surfaces,*size,ui.SCALE,dark),done)
+    key=(home.layout_generation,dark)
+    job=warm_jobs.get(dark)
+    if job:
+        job.cancel()
+    job=warm_jobs[dark]=paint_pool.submit(frost.surfaces,*size,ui.SCALE,dark)
+    def apply(value):
+        if key==(home.layout_generation,dark) and job is warm_jobs.get(dark):
+            done(value)
+    receive(job,apply)
 
+def shutdown():
+    global stopping
+    stopping=True
+    for worker in workers:
+        worker.shutdown(wait=False,cancel_futures=True)
+    win.destroy()
 
-home=Deck(win,logo,{"preview":view_link,"import":import_cards,"new":edit_profile,
-          "edit":edit_profile,"open":open_one,"all":open_all,"refresh":lambda:refresh(True),
-          "quit":close_one,"quit_all":close_all,
-          "theme":appearance,"warm":warm},ui.DARK)
-home.pack(fill="both",expand=True)
-win.bind("<Tab>",tab_focus)
-win.bind("<Shift-Tab>",tab_focus)
-win.bind("<MouseWheel>",wheel_scroll)
-win.bind("<Escape>",lambda e:close_sheet() if sheet else None)
-win.bind("<Control-Return>",lambda e:sheet.save() if sheet and hasattr(sheet,"save") else None)
-win.bind("<F5>",lambda e:refresh(True))
-win.bind("<Control-k>",lambda e:home.focus_search() if not sheet else None)
-win.bind("<Control-n>",lambda e:edit_profile() if not sheet else None)
-win.bind("<Control-t>",lambda e:home.toggle(False) if not sheet else None)
-for index in range(3):
-    win.bind(f"<Control-Key-{index+1}>",lambda e,n=index:editor_box.tuning.book.select(n)
-             if sheet and sheet is editor_box and editor_box.tuning.book.tab(n,"state")=="normal" else None)
+def main():
+    global win,logo,home,pool,launch_pool,monitor_pool,network_pool,preview_pool,paint_pool,workers,warm_jobs
+    ctypes.windll.user32.SetProcessDPIAware()
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Co-exdoC.Launcher")
+    win = tk.Tk()
+    win.withdraw()
+    win.attributes("-alpha",0.0)
+    win.title("Co-exdoC   ·   多开管理器")
+    ui.setup(win)
+    logo = load_logo()
 
-# Do not expose partly painted child windows while Windows creates their handles.
-def first_frame():
-    global active
-    try:
-        cards=core.read_cards()
-        rows.update((card.id,card) for card in cards)
-        active=core.running()
-    except Exception as exc:
-        status(friendly(exc),True)
+    win.geometry(f"{px(990)}x{px(564)}")
+    win.minsize(px(865),px(422))
+    win.configure(bg=ui.BG)
+    pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="direct")
+    launch_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="start")
+    monitor_pool=ThreadPoolExecutor(1,"process")
+    network_pool=ThreadPoolExecutor(2,"models")
+    preview_pool=ThreadPoolExecutor(1,"preview")
+    paint_pool=ThreadPoolExecutor(1,"paint")
+    workers=(pool,launch_pool,monitor_pool,network_pool,preview_pool,paint_pool)
+    warm_jobs={}
+    ttk.Style(win).theme_use("clam")
+    appearance(initial_theme())
+    home=Deck(win,logo,{"preview":view_link,"import":import_cards,"new":edit_profile,
+              "edit":edit_profile,"open":open_one,"all":open_all,"refresh":lambda:refresh(True),
+              "quit":close_one,"quit_all":close_all,
+              "theme":appearance,"warm":warm},ui.DARK)
+    home.pack(fill="both",expand=True)
+    win.bind("<Tab>",tab_focus)
+    win.bind("<Shift-Tab>",tab_focus)
+    win.bind("<MouseWheel>",wheel_scroll)
+    win.bind("<Escape>",lambda e:close_sheet() if sheet else None)
+    win.bind("<Control-Return>",lambda e:sheet.save() if sheet and hasattr(sheet,"save") else None)
+    win.bind("<F5>",lambda e:refresh(True))
+    win.bind("<Control-k>",lambda e:home.focus_search() if not sheet else None)
+    win.bind("<Control-n>",lambda e:edit_profile() if not sheet else None)
+    win.bind("<Control-t>",lambda e:home.toggle(False) if not sheet else None)
+    for index in range(3):
+        win.bind(f"<Control-Key-{index+1}>",lambda e,n=index:editor_box.tuning.book.select(n)
+                 if sheet and sheet is editor_box and editor_box.tuning.book.tab(n,"state")=="normal" else None)
     update_rows()
     home.begin(px(990),px(564))
+    status("正在加载实例和检查进程…")
+    win.protocol("WM_DELETE_WINDOW",shutdown)
     win.deiconify()
     win.update_idletasks()
-    def present():
-        win.update_idletasks()
-        win.attributes("-alpha",1.0)
-        win.after(250,ensure_editor)
-        win.after(4000,tick)
-    win.after(45,present)
+    win.attributes("-alpha",1.0)
+    refresh()
+    scan()
+    model_source()
+    win.after(250,ensure_editor)
+    win.after(4000,tick)
+    win.mainloop()
 
-first_frame()
-win.mainloop()
+
+if __name__=="__main__":
+    main()

@@ -46,6 +46,7 @@ class Deck(tk.Canvas):
         self.message=""
         self.bad=False
         self.index=self.offset=0
+        self.layout_generation=0
         self.last_size=None
         self.layout_job=None
         self.drag=None
@@ -84,26 +85,29 @@ class Deck(tk.Canvas):
             self.after_cancel(self.motion)
             self.motion=None
         self.itemconfigure(self.spot,state="hidden")
+        self.layout_generation+=1
         self.last_size=w,h
         self.w,self.h=w/ui.SCALE,h/ui.SCALE
         self.scene_cache={}
-        self.images=self.layers(self.dark)
-        self.texture=ImageTk.PhotoImage(self.images[1])
         self.sources={}
-        self.itemconfigure(self.surface,image=self.texture)
         self.melt=None
+        self.pointer=None
+        self.images=None
+        self.configure(bg=(DARK if self.dark else LIGHT)["paper"])
         self.render()
-        size=self.last_size
-        def keep(layers):
-            if size==self.last_size:
-                self.scene_cache[other]=layers
-                self.sources[other]=ImageTk.PhotoImage(layers[1])
-        other=not self.dark
-        self.commands["warm"](size,other,keep)
+        def keep(mode,layers):
+            self.scene_cache[mode]=layers
+            if mode==self.dark and not self.wipe:
+                self.images=layers
+                self.texture=ImageTk.PhotoImage(layers[1])
+                self.itemconfigure(self.surface,image=self.texture)
+            else:
+                self.sources[mode]=ImageTk.PhotoImage(layers[1])
+        for mode in (self.dark,not self.dark):
+            self.commands["warm"](self.last_size,mode,lambda layers,m=mode:keep(m,layers))
 
     def layers(self,dark):
-        if dark not in self.scene_cache:
-            self.scene_cache[dark]=frost.surfaces(*self.last_size,ui.SCALE,dark)
+
         return self.scene_cache[dark]
 
     def resize(self,event):
@@ -420,6 +424,9 @@ class Deck(tk.Canvas):
                 self.actions[down][-1]()
 
     def thaw(self):
+        if not self.images:
+            self.motion=None
+            return
         # Only update the small area touched by the cursor. A stationary pointer has no timer.
         self.motion=None
         radius=px(95)
@@ -507,7 +514,7 @@ class Deck(tk.Canvas):
         self.edge=self.create_line(0,0,0,0,fill="#9cb9df",width=px(1))
 
     def position(self,p):
-        if p==self.progress:
+        if len(self.scene_cache)<2 or p==self.progress:
             return
         if not self.wipe:
             self.start_wipe()
@@ -538,7 +545,14 @@ class Deck(tk.Canvas):
         if self.switch_job:
             self.after_cancel(self.switch_job)
             self.switch_job=None
-        self.layers(target)
+        if len(self.scene_cache)<2:
+            self.dark=target
+            self.progress=float(target)
+            self.render()
+            self.commands["theme"](target)
+            self.begin(*self.last_size)
+            self.persist()
+            return
         start=time.perf_counter()
         origin=self.progress
         def frame():
@@ -552,8 +566,12 @@ class Deck(tk.Canvas):
                 if self.wipe:
                     self.finish_wipe()
                 self.commands["theme"](target)
-                try:
-                    PREFERENCE.write_text("dark" if target else "light",encoding="utf-8")
-                except OSError:
-                    self.notice("外观已切换，但无法保存偏好",True)
+                self.persist()
         frame()
+
+    def persist(self):
+        try:
+            PREFERENCE.parent.mkdir(parents=True,exist_ok=True)
+            PREFERENCE.write_text("dark" if self.dark else "light",encoding="utf-8")
+        except OSError:
+            self.notice("外观已切换，但无法保存偏好",True)

@@ -12,6 +12,7 @@ class Motion(unittest.TestCase):
         w.withdraw()
         deck.ui.setup(w)
         commands=dict.fromkeys(("warm","theme","preview","import","edit","new","refresh","quit","quit_all","open","all"),Mock())
+        commands["warm"]=lambda size,dark,ready:ready(deck.frost.surfaces(*size,deck.ui.SCALE,dark))
         h=deck.Deck(w,tk.PhotoImage(width=1,height=1),commands,False)
         h.update_data([(Card(str(i),"item"),i,i,"运行中") for i in range(3)],False,True,"全部关闭",True)
         with patch.object(deck,"PREFERENCE",Mock()):
