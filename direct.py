@@ -170,15 +170,93 @@ def fetch_models(url, key, headers):
         return prefix,names
 
 
+PROFILE_VERSION=1
+EFFORTS=("none","minimal","low","medium","high","xhigh","max","ultra","persistent")
+MODEL_FIELDS={"model","contextWindow","displayName","inputModalities","fast",
+              "allowedEfforts","reasoningLevels","defaultEffort"}
+
+
+def validate_model(row):
+    if not isinstance(row,dict) or not model_id_ok(row.get("model")):
+        raise Problem("模型 ID 无效，不能含空格、逗号或使用 ccs- 聚合前缀。")
+    if "displayName" in row and not isinstance(row["displayName"],str):
+        raise Problem("模型显示名必须是文字。")
+    if "fast" in row and type(row["fast"]) is not bool:
+        raise Problem("模型 Fast 设置必须是布尔值。")
+    if "inputModalities" in row and row["inputModalities"] not in (
+            ["text"],["text","image"],["text","audio"],["text","image","audio"]):
+        raise Problem("不支持该模型输入类型组合。")
+    for key in ("allowedEfforts","reasoningLevels"):
+        if key in row and (not isinstance(row[key],list) or any(v not in EFFORTS for v in row[key])):
+            raise Problem("模型推理档位无效。")
+    if "defaultEffort" in row:
+        effort=row["defaultEffort"]
+        if effort not in EFFORTS or ("allowedEfforts" in row and effort not in row["allowedEfforts"]):
+            raise Problem("默认推理强度不在允许的档位内。")
+    check_integer(row,"contextWindow",1,2147483647)
+
+
+def check_integer(group,key,low,high):
+    if key in group and (type(group[key]) is not int or not low<=group[key]<=high):
+        raise Problem(f"{key} 应为 {low} 至 {high} 的整数。")
+
+
+def window_limit(models,shared,base):
+    limits=[]
+    for row in models:
+        slug=row["model"]
+        value=row.get("contextWindow") or shared or base.get(slug,{}).get("context_window")
+        if value:
+            limits.append((value,slug))
+    return min(limits) if limits else (None,None)
+
+
+def check_compact(models,cfg,base):
+    limit,slug=window_limit(models,cfg.get("model_context_window"),base)
+    if limit and cfg.get("model_auto_compact_token_limit",0)>=limit:
+        raise Problem(f"自动压缩阈值应小于 {slug} 的上下文窗口（{limit:,}）。")
+
+
 def validate(data):
-    host = check_connection(data["url"],data["key"],data["headers"])
-    if not data["name"].strip() or len(data["name"]) > 60:
+    if not isinstance(data,dict) or any(not isinstance(data.get(k),str) for k in ("name","url","key","model")):
+        raise Problem("实例缺少必要的文字字段。")
+    check_integer(data,"version",PROFILE_VERSION,PROFILE_VERSION)
+    if (not isinstance(data.get("headers"),dict) or not all(isinstance(k,str) and isinstance(v,str)
+            for k,v in data["headers"].items()) or type(data.get("websockets",False)) is not bool):
+        raise Problem("请求头或传输设置格式错误。")
+    host=check_connection(data["url"],data["key"],data["headers"])
+    if not data["name"].strip() or len(data["name"])>60:
         raise Problem("请输入 1 至 60 个字符的实例名。")
-    if data["model"] not in [m["model"] for m in data["models"]]:
+    cfg=data.get("settings",{})
+    conn=data.get("transport",{})
+    if not isinstance(cfg,dict) or not isinstance(conn,dict) or not isinstance(data.get("models"),list):
+        raise Problem("实例选项、传输设置或模型列表格式错误。")
+    for key,choices in (("web_search",("disabled","cached","live")),("model_verbosity",("low","medium","high")),
+                        ("model_reasoning_effort",EFFORTS)):
+        if key in cfg and cfg[key] not in choices:
+            raise Problem(f"无法识别 {key}。")
+    for key in ("model_context_window","model_auto_compact_token_limit"):
+        check_integer(cfg,key,1,2147483647)
+    for key in TRANSPORT[:2]:
+        check_integer(conn,key,0,100)
+    check_integer(conn,"stream_idle_timeout_ms",1,86400000)
+    ids=set()
+    for row in data["models"]:
+        validate_model(row)
+        if row["model"] in ids:
+            raise Problem("模型列表中有重复 ID。")
+        ids.add(row["model"])
+    if data["model"] not in ids:
         raise Problem("模型列表中缺少默认模型。")
-    if not all(model_id_ok(m["model"]) for m in data["models"]):
-        raise Problem("模型 ID 不能为空、含空格或使用 ccs- 聚合前缀。")
+    check_compact(data["models"],cfg,{})
     return host
+
+
+def extensions(data):
+    return (set(data)-{"version","name","key","url","headers","model","models","settings","transport","websockets"}
+            or set(data.get("settings",{}))-set(TOP_SETTINGS)
+            or set(data.get("transport",{}))-set(TRANSPORT)
+            or any(set(row)-MODEL_FIELDS for row in data["models"]))
 
 
 def connect():
@@ -186,6 +264,7 @@ def connect():
     db = sqlite3.connect(STORE)
     db.execute("""CREATE TABLE IF NOT EXISTS profiles
                   (id TEXT PRIMARY KEY, data BLOB NOT NULL, revision INTEGER NOT NULL)""")
+    db.execute("CREATE TABLE IF NOT EXISTS archived (id TEXT PRIMARY KEY)")
     db.execute("""CREATE TABLE IF NOT EXISTS launches
         (id TEXT PRIMARY KEY, pid INTEGER, started REAL, revision INTEGER, model BLOB)""")
     return db
@@ -193,37 +272,65 @@ def connect():
 
 def encode(data):
     validate(data)
-    return win32crypt.CryptProtectData(json.dumps(data).encode(), "Co-exdoC", None,None,None,1)
+    return win32crypt.CryptProtectData(json.dumps(dict(data,version=PROFILE_VERSION)).encode(), "Co-exdoC", None,None,None,1)
 
 
 def decode(blob):
     try:
-        return json.loads(win32crypt.CryptUnprotectData(blob,None,None,None,1)[1])
-    except (pywintypes.error, ValueError):
+        data=json.loads(win32crypt.CryptUnprotectData(blob,None,None,None,1)[1])
+    except (pywintypes.error, ValueError, TypeError):
         raise Problem("该配置无法解密，请确认使用保存配置的 Windows 账户。") from None
+    validate(data)
+    data.setdefault("version",PROFILE_VERSION)
+    data.setdefault("settings",{})
+    data.setdefault("transport",{})
+    data.setdefault("websockets",False)
+    return data
 
 
 def profile(ident):
     with closing(connect()) as db:
-        row = db.execute("SELECT data, revision FROM profiles WHERE id=?", (ident,)).fetchone()
+        row = db.execute("SELECT data, revision FROM profiles WHERE id=? AND id NOT IN (SELECT id FROM archived)", (ident,)).fetchone()
     if not row:
         raise Problem("找不到该实例，请刷新。")
     return decode(row[0]), row[1]
 
 
+def stored_names(db):
+    names={}
+    for ident,blob in db.execute("SELECT id,data FROM profiles"):
+        try:
+            names[decode(blob)["name"].strip().casefold()]=ident
+        except Problem:
+            continue
+    return names
+
+
 def save_profile(data, ident=None, revision=0):
     blob = encode(data)
     with closing(connect()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        owner=stored_names(db).get(data["name"].strip().casefold())
+        if owner is not None and owner!=ident:
+            raise Problem("该实例名已使用（含归档），请输入其他名称。")
         if ident is None:
             ident = "local-" + uuid.uuid4().hex
             db.execute("INSERT INTO profiles VALUES(?,?,1)", (ident,blob))
-        elif not db.execute("UPDATE profiles SET data=?,revision=revision+1 WHERE id=? AND revision=?",
+        elif not db.execute("UPDATE profiles SET data=?,revision=revision+1 WHERE id=? AND revision=? AND id NOT IN (SELECT id FROM archived)",
                             (blob,ident,revision)).rowcount:
             raise Problem("配置已在其他窗口更新，请刷新后重新编辑。")
     return ident
 
 
-def import_cc():
+@dataclass
+class ImportItem:
+    ident: str
+    name: str
+    reason: str
+    blob: bytes = b""
+
+
+def preview_import():
     # Adapted from Codex Deck. Existing local edits always take precedence.
     sql = """SELECT id, name, settings_config, meta FROM providers
              WHERE app_type='codex' AND COALESCE(category,'') != 'official'
@@ -233,39 +340,79 @@ def import_cc():
             rows = source.execute(sql).fetchall()
     except sqlite3.Error:
         raise Problem("无法读取 CC Switch 数据库。可以直接新建本地实例。") from None
-    added = skipped = 0
-    with closing(connect()) as db, db:
-        for ident, name, raw, meta in rows:
-            if db.execute("SELECT 1 FROM profiles WHERE id=?", (ident,)).fetchone():
+    with closing(connect()) as db:
+        names=stored_names(db)
+        existing={row[0] for row in db.execute("SELECT id FROM profiles")}
+    items=[]
+    for ident,name,raw,meta in rows:
+        reason=""
+        blob=b""
+        try:
+            if not isinstance(ident,str) or not ident:
+                raise Problem("缺少实例 ID")
+            if ident in existing:
+                raise Problem("已存在")
+            data=json.loads(raw)
+            cfg=tomllib.loads(data["config"])
+            p=cfg["model_providers"][cfg["model_provider"]]
+            if (p.get("wire_api")!="responses" or
+                    json.loads(meta or "{}").get("apiFormat") not in (None,"openai_responses")
+                    or any(k in p for k in ("auth","aws","query_params","env_key","env_http_headers"))):
+                raise Problem("需要特殊鉴权或协议转换。")
+            record=dict(name=name,url=p["base_url"],model=cfg["model"],
+                        key=data["auth"]["OPENAI_API_KEY"],headers=p.get("http_headers",{}),
+                        websockets=p.get("supports_websockets",False),models=data["modelCatalog"]["models"],
+                        transport={k:p[k] for k in TRANSPORT if k in p},
+                        settings={k:cfg[k] for k in TOP_SETTINGS if k in cfg})
+            validate(record)
+            if name.strip().casefold() in names:
+                raise Problem("实例名已使用")
+            blob=encode(record)
+            existing.add(ident)
+            names[name.strip().casefold()]=ident
+        except Problem as exc:
+            reason=str(exc)
+        except (ValueError,KeyError,TypeError,AttributeError):
+            reason="配置格式不兼容"
+        items.append(ImportItem(ident,name or "未命名",reason,blob))
+    return items
+
+
+def import_cc(items):
+    with closing(connect()) as db,db:
+        db.execute("BEGIN IMMEDIATE")
+        names=stored_names(db)
+        for item in items:
+            if item.reason:
                 continue
-            try:
-                data = json.loads(raw)
-                cfg = tomllib.loads(data["config"])
-                p = cfg["model_providers"][cfg["model_provider"]]
-                if (p.get("wire_api") != "responses" or
-                        json.loads(meta or "{}").get("apiFormat") not in (None, "openai_responses")
-                        or any(k in p for k in ("auth","aws","query_params","env_key","env_http_headers"))):
-                    raise Problem("需要特殊鉴权或协议转换。")
-                record = dict(name=name, url=p["base_url"], model=cfg["model"],
-                              key=data["auth"]["OPENAI_API_KEY"], headers=p.get("http_headers",{}),
-                              websockets=p.get("supports_websockets",False),
-                              models=data["modelCatalog"]["models"],
-                              transport={k:p[k] for k in TRANSPORT if k in p},
-                              settings={k:cfg[k] for k in TOP_SETTINGS if k in cfg})
-                blob = encode(record)
-            except (Problem, ValueError, KeyError, TypeError, AttributeError):
-                skipped += 1
-                continue
-            db.execute("INSERT INTO profiles VALUES(?,?,1)",(ident,blob))
-            added += 1
-    return added, skipped
+            if db.execute("SELECT 1 FROM profiles WHERE id=?",(item.ident,)).fetchone():
+                raise Problem("预览后实例已被导入，请重新预览。此次未写入。")
+            key=item.name.strip().casefold()
+            if key in names:
+                raise Problem("预览后出现同名实例，请重新预览。此次未写入。")
+            db.execute("INSERT INTO profiles VALUES(?,?,1)",(item.ident,item.blob))
+            names[key]=item.ident
+    return sum(not item.reason for item in items)
+
+
+def archive(card,restore=False):
+    with launch_lock(card.root),closing(connect()) as db,db:
+        if not restore and card.root in running():
+            raise Problem("请先完全退出该实例再归档。")
+        db.execute("BEGIN IMMEDIATE")
+        if restore:
+            db.execute("DELETE FROM archived WHERE id=?",(card.id,))
+        else:
+            if not db.execute("SELECT 1 FROM profiles WHERE id=? AND revision=?",(card.id,card.revision)).fetchone():
+                raise Problem("配置已变更，请刷新后再归档。")
+            db.execute("INSERT OR IGNORE INTO archived VALUES(?)",(card.id,))
 
 
 def card_for(ident, data, revision):
     return Card(ident,data["name"],data["model"],validate(data),len(data["models"]),revision=revision,model_ids=tuple(m["model"] for m in data["models"]))
 
 
-def read_cards(selected=None):
+def read_cards(selected=None,*,archived=False):
     if selected is not None:
         data, rev = profile(selected)
         p = dict(base_url=data["url"], http_headers=data["headers"],supports_websockets=data["websockets"])
@@ -273,11 +420,11 @@ def read_cards(selected=None):
         return card_for(selected,data,rev), data["settings"], p, data["key"], data["models"]
     cards = []
     with closing(connect()) as db:
-        for ident, blob, rev in db.execute("SELECT id,data,revision FROM profiles ORDER BY rowid"):
+        for ident, blob, rev in db.execute("SELECT id,data,revision FROM profiles WHERE (id IN (SELECT id FROM archived))=? ORDER BY rowid",(archived,)):
             try:
                 cards.append(card_for(ident,decode(blob),rev))
             except Problem as exc:
-                cards.append(Card(ident,"不可用的配置",error=str(exc)))
+                cards.append(Card(ident,"不可用的配置 · "+ident[-8:],error=str(exc),revision=rev))
     return cards
 
 
@@ -333,12 +480,14 @@ def catalog(exe, models, default_window=None):
         if row.get("fast") is True and not m.get("service_tiers"):
             m["additional_speed_tiers"] = ["fast"]
             m["service_tiers"] = [{"id":"priority","name":"Fast","description":"Priority processing"}]
-        if "allowedEfforts" in row or row.get("reasoningLevels"):
+        if "allowedEfforts" in row or row.get("reasoningLevels") or row.get("defaultEffort"):
             levels = {r["effort"]: r for r in m["supported_reasoning_levels"]}
             efforts = effort_levels(row,template)
+            if row.get("defaultEffort") and row["defaultEffort"] not in efforts:
+                efforts.append(row["defaultEffort"])
             m["supported_reasoning_levels"] = [
                 levels.get(k, {"effort": k, "description": k}) for k in efforts]
-            if m["default_reasoning_level"] not in efforts:
+            if m.get("default_reasoning_level") not in efforts:
                 m["default_reasoning_level"] = efforts[0] if efforts else None
         if row.get("defaultEffort") in [r["effort"] for r in m["supported_reasoning_levels"]]:
             m["default_reasoning_level"]=row["defaultEffort"]
@@ -420,7 +569,7 @@ def observe(cards):
     live=running()
     result={}
     with closing(connect()) as db:
-        revisions=dict(db.execute("SELECT id,revision FROM profiles"))
+        revisions=dict(db.execute("SELECT id,revision FROM profiles WHERE id NOT IN (SELECT id FROM archived)"))
         for card in cards:
             pid=live.get(card.root)
             if not pid:
@@ -572,6 +721,7 @@ def prepare(entry, exe, *, activate=False):
         if root not in running() or tomllib.loads((folder/"config.toml").read_text(encoding="utf-8"))["model_providers"]["direct"] != tomllib.loads(content)["model_providers"]["direct"]:
             raise Problem("供应商已变更或实例已退出，请从托盘彻底退出对应实例并刷新。")
         return args, env
+    check_compact(models,cfg,templates(exe))
     model_data = catalog(exe, models, cfg.get("model_context_window"))
     for path in (folder, Path(env["CODEX_ELECTRON_USER_DATA_PATH"])):
         if not path.resolve().is_relative_to(ROOT.resolve()):

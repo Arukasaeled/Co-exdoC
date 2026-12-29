@@ -31,9 +31,34 @@ class Preview:
     skipped: int
     warnings: set
 
-    def page(self,end,count=5):
+    def sections(self,size=24000):
+        # Store offsets only. A single long answer can span several pages.
+        for end in range((len(self.turns)-1)%5+1,len(self.turns)+1,5):
+            length=sum(len(part) for part in self.fragments(end))
+            parts=(length+size-1)//size
+            for i in range(parts):
+                yield end,i+1,parts,i*size,size
+
+    def fragments(self,end,count=5):
         start=max(0,end-count)
-        return "\n\n".join(f"—— 第 {n+1} 轮 ——\n{self.turns[n]}" for n in range(start,end))
+        for n in range(start,end):
+            yield ("\n\n" if n!=start else "")+f"—— 第 {n+1} 轮 ——\n"
+            yield self.turns[n]
+
+    def section(self,end,offset,size):
+        result=[]
+        for part in self.fragments(end):
+            if offset<len(part):
+                chunk=part[offset:offset+size]
+                result.append(chunk)
+                size-=len(chunk)
+                if not size:
+                    break
+            offset=max(0,offset-len(part))
+        return "".join(result)
+
+    def page(self,end,count=5):
+        return "".join(self.fragments(end,count))
 
 
 def locate(value,cancel):
@@ -46,6 +71,8 @@ def locate(value,cancel):
             return
         checked+=1
         for index in sorted(home.glob("state_*.sqlite"),reverse=True):
+            if cancel.is_set():
+                return
             try:
                 with closing(sqlite3.connect(index.as_uri()+"?mode=ro",uri=True,timeout=.5)) as db:
                     row=db.execute("SELECT rollout_path FROM threads WHERE id=?",(ident,)).fetchone()
@@ -63,6 +90,7 @@ def locate(value,cancel):
 def parse_turns(lines,cancel):
     events=[]
     positions={}
+    paired=set()
     warnings=set()
     turn=None
     for line in lines:
@@ -76,6 +104,8 @@ def parse_turns(lines,cancel):
             kind=data["type"]
             if kind=="task_started":
                 turn=data.get("turn_id")
+            elif kind in ("task_complete","turn_aborted"):
+                turn=None
             if kind not in ("user_message","agent_message","item_completed"):
                 continue
             structured=kind=="item_completed"
@@ -85,8 +115,6 @@ def parse_turns(lines,cancel):
                 continue
             user=role in ("UserMessage","user_message")
             phase=item.get("phase") or data.get("phase")
-            if not user and phase not in ("final_answer",None):
-                continue
             body=("\n".join(part["text"] for part in item.get("content",[])
                     if part.get("type") in ("Text","text") and part.get("text"))
                   if structured else data.get("message"))
@@ -94,29 +122,43 @@ def parse_turns(lines,cancel):
                 continue
             tid=data.get("turn_id") or item.get("turn_id") or turn
             mid=item.get("id") or data.get("item_id") or data.get("message_id") or data.get("id")
-            key=(user,str(mid)) if mid else None
+            key=(str(tid or ''),user,str(mid)) if mid else None
             ix=positions.get(key)
             if not key:
                 warnings.add("缺少部分消息 ID，可能有重复")
             if ix is None and events:
                 prior=events[-1]
-                if (prior[0]==user and structured!=prior[2] and (not prior[5] or not key)
-                        and ((tid and tid==prior[3]) or (not tid and not prior[3] and prior[1]==body))):
+                same_id=key and prior[5] and key[2]==prior[5][2]
+                compatible_turn=not tid or not prior[3] or tid==prior[3]
+                adjacent=(not key or not prior[5]) and prior[1]==body and (tid==prior[3] or (not user and compatible_turn))
+                if (len(events)-1 not in paired and prior[0]==user and structured!=prior[2]
+                        and ((same_id and compatible_turn) or adjacent)):
                     ix=len(events)-1
             message=(user,body,structured,tid,phase,key)
             if ix is None:
                 ix=len(events)
                 events.append(message)
-            elif structured and not events[ix][2]:
-                events[ix]=message
+            else:
+                # Keep phase information until both representations have been seen.
+                prior=events[ix]
+                if structured!=prior[2]:
+                    paired.add(ix)
+                if (structured and not prior[2]) or (structured==prior[2] and phase and not prior[4]):
+                    events[ix]=(user,body,structured,tid or prior[3],phase or prior[4],key or prior[5])
+                elif phase and not prior[4]:
+                    events[ix]=(*prior[:4],phase,prior[5])
             if key:
                 positions[key]=ix
         except (AttributeError,TypeError,KeyError,ValueError):
             warnings.add("已跳过损坏的记录")
     turns=[]
+    last_turn=None
     for user,body,structured,tid,phase,_ in events:
-        if user or not turns:
+        if not user and phase not in ("final_answer",None):
+            continue
+        if user or not turns or (tid and last_turn and tid!=last_turn):
             turns.append([])
+        last_turn=tid or (None if user else last_turn)
         role="用户" if user else "Codex" if phase else "Codex · 未标注阶段"
         if not structured:
             role+=" · 旧格式"

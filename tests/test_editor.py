@@ -53,3 +53,93 @@ class Editor(AppTest):
         self.assertEqual(menu.index('active'),2)
         box.values['model'].set('beta')
         self.assertEqual(box.selection.project('beta',''),['beta','alpha'])
+
+    def test_small_window_and_single_write(self):
+        from controls import px
+        from concurrent.futures import Future
+        self.w.geometry(f"{px(865)}x{px(422)}")
+        self.g['edit_profile']()
+        self.spin()
+        box=self.g['sheet']
+        self.assertEqual(box.area.yview()[0],0)
+        self.assertLess(box.area.winfo_rooty()+box.area.winfo_height(),self.w.winfo_rooty()+self.w.winfo_height()-px(35))
+        for key,value in dict(name="Sample",key="example",url="https://provider.example",model="alpha").items():
+            box.values[key].set(value)
+        box.tuning.values["stream"].set("200")
+        box.save()
+        self.spin()
+        field=box.tuning.inputs["stream"]
+        self.assertEqual(box.tuning.book.index("current"),2)
+        self.assertGreaterEqual(field.winfo_rooty(),box.area.winfo_rooty())
+        self.assertLessEqual(field.winfo_rooty()+field.winfo_height(),box.area.winfo_rooty()+box.area.winfo_height())
+        box.tuning.values["stream"].set("2")
+        pending=Future()
+        with patch.object(self.g["pool"],"submit",return_value=pending) as submit:
+            box.save()
+            box.save()
+            self.assertTrue(box.saving)
+            submit.assert_called_once()
+            self.assertFalse(self.g["close_sheet"]())
+        pending.set_exception(Exception())
+        self.spin()
+        self.assertFalse(box.saving)
+        self.assertTrue(box.dirty())
+
+    def test_keyboard_rows_and_wheel(self):
+        from types import SimpleNamespace
+        from direct import Card
+        g=self.g
+        h=g["home"]
+        cards=[Card(str(i),str(i),model_ids=("other-"+str(i),)) for i in range(22)]
+        g["rows"].update({c.id:c for c in cards})
+        g["update_rows"]()
+        for _ in range(4):
+            g["wheel_scroll"](SimpleNamespace(delta=-30,widget=h))
+        self.assertEqual(h.offset,1)
+        h.locate("19")
+        h.move_row(1)
+        self.assertEqual(h.key,"launch20")
+        g["edit_profile"]()
+        g["close_sheet"](saved=True)
+        self.assertEqual(h.row_id,"20")
+        h.query.set("other-18")
+        self.assertEqual([c.id for c,*_ in h.visible],["18"])
+
+    def test_interrupt_tabs_and_scroll(self):
+        import controls
+        self.w.geometry(f"{controls.px(865)}x{controls.px(422)}")
+        self.source.set_result((None,{"alpha":{"context_window":128000}}))
+        g=self.g
+        g["edit_profile"]()
+        b=g["sheet"]
+        self.spin(200)
+        rail=b.tuning.rail
+        with patch.object(controls,"MOTION",True):
+            for index in (2,0,1):
+                rail.event_generate("<Button-1>",x=controls.px(34+110*index),y=controls.px(16))
+                self.spin(25)
+            self.spin(210)
+            self.assertEqual(b.tuning.book.index("current"),1)
+            self.assertEqual(rail.position,1)
+            self.assertIsNone(rail.job)
+            area=b.area
+            area.glide(2)
+            self.spin(170)
+            self.assertGreater(area.yview()[0],0)
+            area.glide(-1)
+            b.tuning.book.select(0)
+            self.spin()
+            self.assertIsNone(area.job)
+            b.values["url"].set("https://example.test/v1")
+            self.spin()
+            self.assertEqual(b.route.previous[1],"example.test")
+            g["close_sheet"](True)
+            self.spin()
+            self.assertIsNone(b.route.job)
+        with patch.object(controls,"MOTION",False):
+            g["edit_profile"]()
+            self.spin()
+            rail.event_generate("<Button-1>",x=controls.px(250),y=controls.px(12))
+            self.spin()
+            self.assertEqual(rail.position,2)
+            self.assertIsNone(rail.job)

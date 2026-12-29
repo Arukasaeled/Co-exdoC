@@ -19,7 +19,7 @@
       "CODEX_HOME": "{profile}\\codex-home",
       "CODEX_CLI_PATH": "{exeDir}\\resources\\codex.exe?"
     },
-    "strategies": ["direct", "package-context"]
+    "strategies": ["direct"]
   },
   "isolation": "full",
   "signIn": { "strategy": "in-profile" },

@@ -25,3 +25,15 @@ class Batches(AppTest):
             self.assertEqual(list(plan.waiting),['3','4'])
             self.assertTrue(plan.due>time.monotonic())
             quit.assert_not_called()
+
+    def test_start_confirmed_subset(self):
+        g=self.g
+        cards=[Card(str(i),str(i),revision=1) for i in range(5)]
+        g["rows"].update({c.id:c for c in cards})
+        g["update_rows"]()
+        with patch.dict(g,{"schedule":lambda:None}):
+            g["confirm_scope"]([(cards[3],None,None)],False)
+            self.assertEqual(list(g["queue"]),["3"])
+            with patch.dict(g,{"open_one":lambda c,b:g["plan"].record(c,"started")}):
+                g["next_one"]()
+                self.assertEqual(list(g["plan"].results),["3"])

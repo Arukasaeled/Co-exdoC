@@ -4,8 +4,10 @@ from tkinter import ttk
 from decimal import Decimal
 import re
 
+import controls as ui
 from controls import Button, px, font
-from direct import Problem, effort_levels
+from studio import TabRail, ScrollArea
+from direct import Problem, effort_levels, EFFORTS, check_compact, MODEL_FIELDS
 
 AUTO = "自动"
 INPUTS = {"跟随模板": None, "仅文本": ["text"], "文本、图片": ["text","image"],
@@ -13,7 +15,7 @@ INPUTS = {"跟随模板": None, "仅文本": ["text"], "文本、图片": ["text
 FAST = {"跟随模板": None, "显示 Fast 选项": True, "隐藏 Fast 选项": False}
 SEARCH = {AUTO:None, "关闭":"disabled", "缓存搜索":"cached", "实时搜索":"live"}
 DETAIL = {AUTO:None, "简洁":"low", "标准":"medium", "详细":"high"}
-EFFORTS = ("none","minimal","low","medium","high","xhigh","max","ultra","persistent")
+
 
 
 def number(value, caption, minimum=1, maximum=2_147_483_647):
@@ -43,13 +45,34 @@ def put(record,key,value):
 class Parameters:
     def __init__(self, box, panel, label, select_default):
         self.set_default=select_default
-        self.book=ttk.Notebook(panel,style="Settings.TNotebook")
-        self.book.pack(fill="x",pady=(px(10),0))
+        self.book=ttk.Notebook(panel,style="Settings.TNotebook",takefocus=False)
+        self.rail=TabRail(panel,self.book)
+        self.rail.pack(fill="x")
+        self.book.pack(fill="both",expand=True)
+        self.areas=[]
         self.pages=[]
         for title in ("连接设置","模型参数","实例选项"):
-            frame=tk.Frame(self.book,bg=panel["bg"],padx=px(5),pady=px(7))
-            frame.columnconfigure(1,weight=1)
-            self.book.add(frame,text=title)
+            page=tk.Frame(self.book,bg=panel["bg"])
+            self.book.add(page,text=title)
+            area=ScrollArea(page,bg=panel["bg"],highlightthickness=0,width=1,height=1)
+            wheel=ttk.Scrollbar(page,style="Slim.Vertical.TScrollbar",orient="vertical",command=area.yview)
+            def adjust(a,b,wheel=wheel,area=area):
+                wheel.set(a,b)
+                visible=float(b)-float(a)<.999
+                if visible!=bool(wheel.winfo_manager()):
+                    if visible:
+                        wheel.pack(side="right",fill="y",before=area)
+                    else:
+                        wheel.pack_forget()
+            area.configure(yscrollcommand=adjust)
+            area.pack(fill="both",expand=True)
+            frame=tk.Frame(area,bg=panel["bg"],padx=px(1),pady=px(10))
+            frame.columnconfigure((0,1),weight=1,uniform="half")
+            token=area.create_window(0,0,window=frame,anchor="nw")
+            area.bind("<Configure>",lambda e,a=area,t=token:a.itemconfigure(t,width=e.width))
+            frame.bind("<Configure>",lambda e,a=area:a.configure(scrollregion=a.bbox("all")))
+            wheel.bind("<Button-1>",area.cancel,add="+")
+            self.areas.append(area)
             self.pages.append(frame)
         self.base,model,options=self.pages
         self.defaults={}
@@ -60,54 +83,93 @@ class Parameters:
         self.values={}
         self.inputs={}
         self.name=tk.StringVar(box)
-        self.target=ttk.Combobox(model,textvariable=self.name,state="readonly",font=font(),width=22)
-        self.target.grid(row=0,column=1,sticky="ew",padx=(0,px(113)),ipady=px(4))
-        label(model,"正在设置",13,bold=True).grid(row=0,column=0,sticky="w")
-        self.target.bind("<<ComboboxSelected>>",lambda _:self.switch(self.name.get()))
-        self.star=Button(model,"设为默认",lambda:self.set_default(self.current),kind="tint",small=True)
-        self.star.grid(row=0,column=1,sticky="e")
-        self.current_default=label(model,"✓ 默认模型",13,bold=True)
+        self.populating=False
+        self.undo={}
+        self.on_change=lambda:None
+        def cell(parent,row,column,title):
+            group=tk.Frame(parent,bg=ui.PAPER)
+            group.grid(row=row,column=column,sticky="nsew",padx=(0,px(10)) if not column else (px(10),0),pady=(0,px(10)))
+            label(group,title,12,ui.MUTED,True).pack(anchor="w",pady=(0,px(5)))
+            return group
+        self.cell=cell
         def field(parent,idx,key,caption,choices=None):
-            label(parent,caption,13,bold=True).grid(row=idx,column=0,sticky="w",padx=(0,px(16)))
+            group=cell(parent,idx//2,idx%2,caption)
             self.values[key]=var=tk.StringVar(box)
             if choices is None:
-                widget=ttk.Entry(parent,textvariable=var,width=22,font=font(),style="Settings.TEntry")
+                widget=ttk.Entry(group,textvariable=var,width=1,font=font(),style="Settings.TEntry")
             else:
-                widget=ttk.Combobox(parent,textvariable=var,state="readonly",values=list(choices),font=font(),width=22)
-            widget.grid(row=idx,column=1,sticky="ew",ipady=px(3),pady=px(4))
+                widget=ttk.Combobox(group,textvariable=var,state="readonly",values=list(choices),font=font(),width=1,style="Settings.TCombobox")
+            widget.pack(fill="x")
             self.inputs[key]=widget
-        field(model,1,"alias","显示名称")
-        field(model,2,"window","上下文 · tokens")
-        field(model,3,"input","输入类型",INPUTS)
-        field(model,4,"fast","快速模式",FAST)
-        field(model,5,"effort","默认推理强度",[AUTO])
-        label(model,"可选推理档位",13,bold=True).grid(row=6,column=0,sticky="nw",pady=px(4))
-        checks=tk.Frame(model,bg=panel["bg"])
-        checks.grid(row=6,column=1,sticky="ew")
+
+        head=tk.Frame(model,bg=ui.PAPER)
+        head.grid(row=0,column=0,columnspan=2,sticky="ew",pady=(0,px(13)))
+        self.target=ttk.Combobox(head,textvariable=self.name,state="readonly",font=font(14,True),width=4,style="Settings.TCombobox")
+        self.target.grid(row=0,column=0,sticky="ew")
+        head.columnconfigure(0,weight=1)
+        self.target.bind("<<ComboboxSelected>>",lambda _:self.switch(self.name.get()))
+        self.star=Button(head,"设为默认",lambda:self.set_default(self.current),kind="tint",small=True)
+        self.star.grid(row=0,column=1,padx=px(10))
+        self.current_default=label(head,"★  默认模型",12,ui.ACCENT,True)
+        self.restore_button=Button(head,"恢复模板",self.restore,kind="quiet",small=True)
+        self.restore_button.grid(row=0,column=2)
+        field(model,2,"alias","显示名称")
+        field(model,3,"window","上下文窗口  /  tokens")
+        field(model,4,"input","输入类型",INPUTS)
+        field(model,5,"fast","快速模式",FAST)
+        field(model,6,"effort","默认推理强度",[AUTO])
+        self.meter=tk.Canvas(model,bg=ui.PAPER,height=px(54),width=1,highlightthickness=0)
+        self.meter.grid(row=3,column=1,sticky="nsew",padx=(px(10),0),pady=(0,px(10)))
+        self.meter.bind("<Configure>",lambda e:self.draw_meter())
+        self.limits=None
+        self.level_label=label(model,"可选推理档位",12,ui.MUTED,True)
+        self.level_label.grid(row=4,column=0,columnspan=2,sticky="w",pady=(0,px(6)))
+        checks=tk.Frame(model,bg=ui.PAPER)
+        checks.grid(row=5,column=0,columnspan=2,sticky="ew")
         self.flags={}
         for i,key in enumerate(EFFORTS):
             var=self.flags[key]=tk.BooleanVar(box)
-            check=ttk.Checkbutton(checks,text=key,variable=var,command=self.changed_efforts,style="Settings.TCheckbutton")
-            check.grid(row=i//5,column=i%5,sticky="w",padx=(0,px(6)),pady=px(2))
-        self.model_hint=label(model,"",12,wraplength=px(405),justify="left")
-        self.model_hint.grid(row=7,column=0,columnspan=2,sticky="w",padx=(0,px(105)),pady=(px(4),0))
-        self.restore_button=Button(model,"恢复模板",self.restore,kind="quiet",small=True)
-        self.restore_button.grid(row=7,column=1,sticky="e")
-        self.undo={}
-        self.on_change=lambda:None
-        field(options,0,"context","默认上下文 · tokens")
-        field(options,1,"compact","自动压缩阈值 · tokens")
+            check=ttk.Checkbutton(checks,text=key,variable=var,command=self.changed_efforts,
+                                  style="Effort.TCheckbutton",cursor="hand2")
+            checks.columnconfigure(i,weight=1)
+            check.grid(row=0,column=i,sticky="ew",ipady=px(1),padx=(0,px(4) if i<8 else 0))
+        self.model_hint=label(model,"",12,ui.MUTED,wraplength=px(540),justify="left")
+        self.model_hint.grid(row=6,column=0,columnspan=2,sticky="w",pady=(px(8),0))
+
+        field(options,0,"context","默认上下文  /  tokens")
+        field(options,1,"compact","自动压缩阈值  /  tokens")
         field(options,2,"search","联网搜索",SEARCH)
         field(options,3,"detail","回答详略",DETAIL)
         field(options,4,"ws","传输方式",["HTTP / SSE","允许 WebSocket"])
-        field(options,5,"timeout","流式空闲超时 · 秒")
-        field(options,6,"request","请求重试次数")
-        field(options,7,"stream","断流重试次数")
-        label(options,"留空使用 Codex 默认值。窗口支持 128k、1m 等写法。重试仅访问当前供应商。",12,
-              wraplength=px(490),justify="left").grid(row=8,column=0,columnspan=2,sticky="w",pady=(px(4),0))
-        for key in ("window","context","input"):
+        field(options,5,"timeout","流式空闲超时  /  秒")
+        field(options,6,"request","请求失败重试次数")
+        field(options,7,"stream","流式中断重试次数")
+        label(options,"留空沿用客户端默认值。窗口可填 128k、1m，重试仅访问当前供应商。",12,
+              ui.MUTED,wraplength=px(530),justify="left").grid(row=4,column=0,columnspan=2,sticky="w")
+        for key in ("window","context","input","fast","effort","compact"):
             self.values[key].trace_add("write",self.preview)
-        self.book.bind("<<NotebookTabChanged>>",lambda _:box.area.yview_moveto(0))
+        box.area=self.areas[0]
+        self.book.bind("<<NotebookTabChanged>>",lambda _:setattr(box,"area",self.areas[self.book.index("current")]),add="+")
+        self.book.winfo_toplevel().bind("<FocusIn>",lambda e:self.reveal(e.widget),add="+")
+
+    def focus_field(self,widget):
+        widget.focus_set()
+        self.book.after_idle(self.reveal,widget)
+
+    def reveal(self,widget):
+        if isinstance(widget,tk.Frame):
+            return
+        index=self.book.index("current")
+        area=self.areas[index]
+        if not str(widget).startswith(str(area)+".") or not widget.winfo_ismapped():
+            return
+        area.cancel()
+        height=area.winfo_height()
+        top=widget.winfo_rooty()-area.winfo_rooty()
+        bottom=top+widget.winfo_height()
+        delta=top-px(5) if top<0 else bottom-height+px(5) if bottom>height else 0
+        if delta:
+            area.yview_moveto((area.canvasy(0)+delta)/self.pages[index].winfo_height())
 
     def set_values(self,**items):
         for key,value in items.items():
@@ -116,6 +178,11 @@ class Parameters:
     def load(self,old,templates):
         self.templates=templates
         self.book.select(0)
+        self.rail.cancel()
+        self.rail.move_bar(0)
+        for area in self.areas:
+            area.cancel()
+            area.yview_moveto(0)
         self.current=""
         self.ids=[]
         self.drafts={}
@@ -123,6 +190,7 @@ class Parameters:
         self.name.set("")
         self.target.configure(values=[])
         self.book.tab(1,state="disabled")
+        self.rail.colors()
         self.defaults={r["model"]:dict(r) for r in old.get("models",[])}
         cfg=old.get("settings",{})
         p=old.get("transport",{})
@@ -175,17 +243,19 @@ class Parameters:
         self.ids=ids
         self.target.configure(values=ids)
         self.book.tab(1,state="normal" if ids else "disabled")
+        self.rail.colors()
         if self.current not in ids:
             if not ids and self.book.index("current")==1:
                 self.book.select(0)
             self.switch(ids[0] if ids else "")
         self.mark_default()
+        self.preview()
 
     def mark_default(self):
         active=bool(self.ids and self.current==self.ids[0])
         if active or not self.ids:
             self.star.grid_remove()
-            self.current_default.grid(row=0,column=1,sticky="e",padx=4)
+            self.current_default.grid(row=0,column=1,padx=px(15))
         else:
             self.current_default.grid_remove()
             self.star.grid()
@@ -200,31 +270,84 @@ class Parameters:
 
     def populate(self):
         slug=self.current
-        row=self.defaults.get(slug,{})
-        src=self.templates.get(slug,{})
         draft=self.drafts.get(slug) or self.baseline(slug)
         self.restore_button.set_action("撤销恢复" if slug in self.undo else "恢复模板")
 
+        self.populating=True
         self.set_values(**{k:v for k,v in draft.items() if k!="levels"})
         for k,var in self.flags.items():
             var.set(k in draft["levels"] or k==draft["effort"])
         self.changed_efforts()
+        self.populating=False
         self.preview()
 
+    def draw_meter(self):
+        c=self.meter
+        c.delete("all")
+        if not self.limits or c.winfo_width()<10:
+            return
+        value,limit,compact,source=self.limits
+        width=c.winfo_width()
+        ratio=min(1,(compact or limit or 0)/value) if value else 0
+        caption="压缩阈值" if compact else "最小窗口"
+        c.create_text(0,px(10),text=caption+" / 当前窗口",fill=ui.MUTED,font=font(12,True),anchor="w")
+        c.create_text(width,px(10),text=source,fill=ui.ACCENT,font=font(11),anchor="e")
+        for i in range(36):
+            color=ui.LINE if i>=ratio*36 else "#e97848" if compact and limit and compact>=limit else ui.ACCENT
+            c.create_rectangle(round(width*i/36),px(29),round(width*(i+1)/36)-px(2),px(43),fill=color,width=0)
+        def units(n):
+            return "未知" if not n else f"{n//1000}k" if n%1000==0 else f"{n:,}"
+        c.create_text(width,px(53),text=units(compact or limit)+" / "+units(value),font=font(11,True,"Segoe UI"),
+                      fill=ui.INK,anchor="e")
+
     def preview(self,*args):
+        if self.populating:
+            return
         if not self.current:
+            self.limits=None
+            self.draw_meter()
             self.model_hint.configure(text="")
             return
-        row=self.defaults.get(self.current,{})
         template=self.templates.get(self.current,{})
         own=self.values["window"].get()
         shared=self.values["context"].get()
-        value=own or shared or template.get("context_window") or "未知"
-        source="模型" if own else "实例" if shared else "模板"
+        try:
+            default=number(shared,"默认上下文")
+            compact=number(self.values["compact"].get(),"压缩阈值")
+            limits=[]
+            for slug in self.ids:
+                if slug==self.current:
+                    window=number(own,"模型上下文")
+                elif slug in self.drafts:
+                    window=number(self.drafts[slug]["window"],"模型上下文")
+                else:
+                    window=self.defaults.get(slug,{}).get("contextWindow")
+                effective=window or default or self.templates.get(slug,{}).get("context_window")
+                if effective:
+                    limits.append(effective)
+            limit=min(limits,default=None)
+            value=number(own,"模型上下文") or default or template.get("context_window")
+        except Problem as exc:
+            self.limits=None
+            self.draw_meter()
+            self.model_hint.configure(text=str(exc))
+            return
+        source="本模型覆盖" if own.strip() else "实例默认" if shared.strip() else "本机模板" if value else "未知"
+        new=(value,limit,compact,source)
+        if self.limits!=new:
+            self.limits=new
+            self.draw_meter()
         features=self.values["input"].get()
         if features=="跟随模板":
-            features=choice(INPUTS,template.get("input_modalities",["text"]))+"（模板）"
-        self.model_hint.configure(text=f"窗口 {value} · {source}  /  {features}。能力未经供应商验证，Fast 可能额外计费。")
+            features=choice(INPUTS,template.get("input_modalities",["text"]))+("（模板）" if template else "（通用）")
+        effort=self.values["effort"].get()
+        if effort==AUTO:
+            effort=(template.get("default_reasoning_level") or "自动")+"（模板）"
+        fast=self.values["fast"].get()
+        if fast=="跟随模板":
+            fast=("Fast 可选" if any(t["id"]=="priority" for t in template.get("service_tiers",[])) else "Fast 未声明")+"（模板）"
+        self.model_hint.configure(text=f"{features}   ·   推理 {effort}   ·   {fast}\n"
+            + (f"压缩阈值须低于 {limit:,}。 " if limit else "")+"实际能力与 Fast 费用以供应商为准。")
 
     def restore(self):
         slug=self.current
@@ -233,7 +356,10 @@ class Parameters:
             if original:
                 self.defaults[slug]=original
         else:
-            self.undo[slug]=(self.defaults.pop(slug,None),self.raw_model())
+            original=self.defaults.get(slug)
+            self.undo[slug]=(original,self.raw_model())
+            if original:
+                self.defaults[slug]={k:v for k,v in original.items() if k=="model" or k not in MODEL_FIELDS}
             self.drafts.pop(slug,None)
         self.populate()
         self.on_change()
@@ -241,6 +367,7 @@ class Parameters:
     def changed_efforts(self):
         items=[AUTO]+[k for k,v in self.flags.items() if v.get()]
         self.inputs["effort"].configure(values=items)
+        self.level_label.configure(text=f"可选推理档位    {len(items)-1} / {len(self.flags)}")
         if self.values["effort"].get() not in items:
             self.values["effort"].set(AUTO)
 
@@ -276,7 +403,6 @@ def compile_settings(ids,settings,values,defaults,templates,changes):
                 ("model_context_window",window),("model_auto_compact_token_limit",compact)):
         put(cfg,k,v)
     selected=[]
-    limits=[]
     for slug in ids:
         row=dict(defaults.get(slug,{"model":slug}))
         src=templates.get(slug,{})
@@ -293,12 +419,10 @@ def compile_settings(ids,settings,values,defaults,templates,changes):
             put(row,"defaultEffort",None if draft["effort"]==AUTO else draft["effort"])
             if set(draft["levels"])!=set(effort_levels(row,src)):
                 row["allowedEfforts"]=draft["levels"]
-        effective=row.get("contextWindow") or window or src.get("context_window")
-        if effective:
-            limits.append((int(effective),slug))
         selected.append(row)
-    if limits and compact and compact>=min(limits)[0]:
-        limit,slug=min(limits)
-        raise InvalidField("compact",f"自动压缩阈值应小于 {slug} 的上下文窗口（{limit:,}）。")
+    try:
+        check_compact(selected,cfg,templates)
+    except Problem as exc:
+        raise InvalidField("compact",str(exc)) from None
     put(cfg,"model_reasoning_effort",selected[0].get("defaultEffort") if len(selected)==1 else None)
     return selected,cfg,transport,values["ws"]=="允许 WebSocket"

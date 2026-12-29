@@ -9,20 +9,20 @@
 
 只需安装一份官方 Codex 桌面版。用 Co-exdoC 给每个窗口指定 API 地址、密钥和默认模型，分别保存会话。一个窗口可以继续写代码，另一个窗口用不同的供应商审查改动，无需反复切换全局配置。
 
-![Co-exdoC 实机运行画面，浅色主题下的实例列表和批量操作](docs/screenshots/light.png)
+![Co-exdoC 实机运行画面，浅色主题下的实例列表和批量操作](docs/screenshots/review-list-light.png)
 
-*Windows 实机截图。实例名称、供应商域名和进程号已遮盖。*
+*Windows 实机截图，使用虚构的实例、域名、模型和进程状态。*
 
 ## 从一个窗口开始
 
-1. **添加供应商**，填写名称、HTTPS Base URL 和 API Key，点 **获取模型**。在左侧搜索、勾选模型，在右侧指定默认模型，再点 **创建实例**。
+1. **新建实例**，填写名称、HTTPS Base URL 和 API Key，点 **获取模型**。在左侧搜索、勾选模型，在右侧指定默认模型，再点 **创建实例**。
 2. 点击 **启动直连**。首次运行可能需要完成桌面版的引导。原版主窗口可以保持关闭。
-3. 需要第二个工作区时，点 **复制**。新实例沿用连接配置，使用空白会话库。换供应商时请填写新地址和密钥。
-4. 想让另一个实例了解之前的讨论，复制原会话的深度链接，在 **读取会话链接** 中预览并选取要带过去的文字。
+3. 需要第二个工作区时，点 **更多 → 复制为新实例**。新实例沿用连接配置，使用空白会话库。换供应商时请填写新地址和密钥。
+4. 想让另一个实例了解之前的讨论，复制原会话的深度链接，在 **会话预览** 中预览并选取要带过去的文字。
 
-| 深色主题 | 添加供应商 |
+| 深色主题 | 新建实例 |
 | --- | --- |
-| [![深色主题实机截图](docs/screenshots/dark.png)](docs/screenshots/dark.png) | [![空白配置表单实机截图](docs/screenshots/new-profile.png)](docs/screenshots/new-profile.png) |
+| [![深色主题实机截图](docs/screenshots/review-list-dark.png)](docs/screenshots/review-list-dark.png) | [![连接设置与启动路径预览](docs/screenshots/review-connection.png)](docs/screenshots/review-connection.png) |
 
 ## 按模型调参数
 
@@ -30,13 +30,13 @@
 
 | 模型参数 | 实例选项 |
 | --- | --- |
-| [![设置模型显示名、上下文、输入能力、Fast 和推理档位](docs/screenshots/model-settings.png)](docs/screenshots/model-settings.png) | [![设置自动压缩、联网搜索、回答详略、传输与重试](docs/screenshots/instance-settings.png)](docs/screenshots/instance-settings.png) |
+| [![设置模型显示名、上下文、输入能力、Fast 和推理档位](docs/screenshots/review-model.png)](docs/screenshots/review-model.png) | [![设置自动压缩、联网搜索、回答详略、传输与重试](docs/screenshots/review-instance.png)](docs/screenshots/review-instance.png) |
 
 模型设置优先于实例默认值。Fast 仅控制菜单入口，启用后可能产生额外费用。所有能力以供应商实际支持为准。详见[参数说明](使用说明.md#调整模型与实例参数)。
 
 ## 安装与启动
 
-**推荐使用免安装版。** 先安装 Microsoft Store 版 Codex 并打开一次。下载 [Co-exdoC-Windows-x64.exe](https://github.com/Arukasaeled/Co-exdoC/releases/latest/download/Co-exdoC-Windows-x64.exe)，双击后点「添加供应商」或「从 CC Switch 导入」。无需安装 Python、Git 或 CC Switch。
+**推荐使用免安装版。** 先安装 Microsoft Store 版 Codex 并打开一次。下载 [Co-exdoC-Windows-x64.exe](https://github.com/Arukasaeled/Co-exdoC/releases/latest/download/Co-exdoC-Windows-x64.exe)，双击后点「新建实例」或「从 CC Switch 导入」。无需安装 Python、Git 或 CC Switch。
 
 此版本未做代码签名，Windows 可能提示发布者未知。请核对仓库地址和 Release 页面中的文件信息。升级时退出管理器，用新版 EXE 替换旧文件即可，本机配置与会话存放在程序目录之外。
 
@@ -55,13 +55,23 @@ py -3.14 -m venv .venv
 
 也可以直接下载 [项目 ZIP](https://github.com/Arukasaeled/Co-exdoC/archive/refs/heads/main.zip)，解压后在项目目录创建虚拟环境并安装依赖。之后双击 `Co-exdoC.cmd` 即可。
 
+### 本地构建
+
+使用 Windows x64、Python 3.14.7 和 Tk 9，在虚拟环境内执行以下命令。生成的 EXE 位于 `dist/windows/`。构建会核对图标、启动配方、退出助手和许可文件。
+
+```powershell
+python -m pip install -r requirements-build.txt
+python -m unittest discover -s tests
+python build_windows.py
+```
+
 ## 日常操作
 
 | 操作 | 用法 |
 | --- | --- |
 | 搜索与筛选 | 按 `Ctrl+K` 搜索实例名、模型或域名，按运行状态筛选 |
 | 新建与编辑 | `Ctrl+N` 新建，`Ctrl+Enter` 保存。运行中的实例完全退出并重新启动后会应用新配置 |
-| 批量管理 | 依次启动多个实例，或一次请求全部退出。全部关闭有 3 秒撤销时间，包含筛选隐藏的实例 |
+| 批量管理 | 选择当前结果或所有实例，预告数量与隐藏范围。批量关闭可在 3 秒内跨页撤销 |
 | 切换主题 | 点击或拖动右上角舷窗，或按 `Ctrl+T`。下次启动沿用上次选择 |
 | 可选导入 | 只读导入 CC Switch 中兼容的 Codex 卡片，保留已有的本地编辑。日常运行无需打开 CC Switch |
 
@@ -71,7 +81,7 @@ py -3.14 -m venv .venv
 - **供应商兼容性**要求原生支持 Responses API 和独立密钥。点击「获取模型」才会携带密钥和额外请求头访问供应商的模型列表。也可以手填模型 ID。本机没有模板的模型按通用文本模型处理。菜单显示的推理档位（包括 Persistent）仍需供应商实际支持。
 - **实例目录**通过 `CODEX_HOME`、`CODEX_SQLITE_HOME`、`CODEX_ELECTRON_USER_DATA_PATH` 和 `--user-data-dir` 分开。实例共享 Windows 用户权限和电脑上的项目文件，建议不同开发任务使用不同工作目录。
 - **配置存储**沿用 `%USERPROFILE%\.codex-direct`，旧版用户无需迁移。配置数据由 Windows 当前用户的 DPAPI 加密，密钥和额外请求头通过子进程环境交给 Codex。请勿分享数据库、进程环境、日志或未脱敏截图。
-- **会话预览**只读查找本机的提问和最终答复，不会自动向其他供应商发送内容。若在原实例上更换供应商，继续旧对话时历史内容可能随请求发送。
+- **会话预览**只读查找本机的提问和答复。旧格式未标明阶段的消息会单独标注，不会自动向其他供应商发送内容。若在原实例上更换供应商，继续旧对话时历史内容可能随请求发送。
 
 ## 使用提示
 

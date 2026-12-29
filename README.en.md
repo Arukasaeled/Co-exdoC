@@ -9,13 +9,13 @@
 
 Keep a coding session open with one provider while a second window reviews changes with another. Co-exdoC launches the installed Codex desktop app with a separate configuration, API key, model catalog and local conversation history for each profile.
 
-![Co-exdoC running on Windows in dark mode](docs/screenshots/dark.png)
+![Co-exdoC running on Windows in dark mode](docs/screenshots/review-list-dark.png)
 
-*Captured on Windows. Profile names, provider domains and process IDs are masked. The app interface is in Simplified Chinese.*
+*Captured on Windows. Profile names, domains, models and runtime states are examples. The app interface is in Simplified Chinese.*
 
 ## Quick start
 
-Install the Microsoft Store version of Codex and open it once. Download [Co-exdoC-Windows-x64.exe](https://github.com/Arukasaeled/Co-exdoC/releases/latest/download/Co-exdoC-Windows-x64.exe) and double-click it. Choose **添加供应商** to create a profile or **从 CC Switch 导入** to import one. No separate Python installation, Git or CC Switch is required.
+Install the Microsoft Store version of Codex and open it once. Download [Co-exdoC-Windows-x64.exe](https://github.com/Arukasaeled/Co-exdoC/releases/latest/download/Co-exdoC-Windows-x64.exe) and double-click it. Choose **新建实例** to create a profile or **从 CC Switch 导入** to import one. No separate Python installation, Git or CC Switch is required.
 
 The executable is unsigned. Windows may display an unknown publisher warning. Check the repository and release details before running it. To update, close the launcher and replace the EXE. Your profiles and conversations live outside the program directory.
 
@@ -36,14 +36,15 @@ Alternatively, extract the [ZIP archive](https://github.com/Arukasaeled/Co-exdoC
 
 | Light theme | New profile |
 | --- | --- |
-| [![Light theme](docs/screenshots/light.png)](docs/screenshots/light.png) | [![Empty profile form](docs/screenshots/new-profile.png)](docs/screenshots/new-profile.png) |
+| [![Light theme](docs/screenshots/review-list-light.png)](docs/screenshots/review-list-light.png) | [![Connection settings and launch preview](docs/screenshots/review-connection.png)](docs/screenshots/review-connection.png) |
 
 ## Using the launcher
 
-- **添加供应商** (`Ctrl+N`) creates a profile. Enter a name, HTTPS base URL and API key. Click **获取模型** to request the model list using the key and any extra headers. Search and select models on the left, then choose a default on the right. You can also type a model ID manually. Click **创建实例** to save and **启动直连** to launch.
-- **复制** duplicates the provider settings and starts with an empty conversation history. **编辑** changes settings for the next full launch. Save with `Ctrl+Enter`.
-- **读取会话链接** previews user messages and final answers from a local thread link. Select the text you want to transfer. No automatic sharing or history merging occurs.
-- **全部启动** staggers launches. **全部关闭** requests a normal quit for all running managed profiles, including hidden search results. You have three seconds to cancel. Save your work first.
+- **新建实例** (`Ctrl+N`) creates a profile. Enter a name, HTTPS base URL and API key. Click **获取模型** to request the model list using the key and any extra headers. Search and select models on the left, then choose a default on the right. You can also type a model ID manually. Click **创建实例** to save and **启动直连** to launch.
+- **更多 → 复制为新实例** duplicates the provider settings and starts with an empty conversation history. **编辑** changes settings for the next full launch. Save with `Ctrl+Enter`.
+- **会话预览** shows local questions and answers in groups of up to five turns. Older messages with no phase are labeled and may include progress updates. Select the text you want to transfer. No automatic sharing or history merging occurs.
+- **批量启动** and **批量关闭** let you choose the current results or all profiles. Check the hidden count before confirming. You have three seconds to undo a batch quit.
+- Use F6 for the keyboard list, arrow keys to select a row and Shift+F10 for more actions. Archive a stopped profile from **更多** and restore it from **归档**.
 - Search with `Ctrl+K`, refresh with `F5`, or drag the window shade to change themes with the mouse. `Ctrl+T` also toggles the theme.
 - **从 CC Switch 导入** is an optional read-only import. Existing local records are preserved. Neither CC Switch nor the default Codex window needs to stay open.
 
@@ -53,7 +54,7 @@ Click a checkbox to include a model. Click its name to edit the display name, co
 
 | Model settings | Profile defaults |
 | --- | --- |
-| [![Individual model overrides](docs/screenshots/model-settings.png)](docs/screenshots/model-settings.png) | [![Profile defaults and transport settings](docs/screenshots/instance-settings.png)](docs/screenshots/instance-settings.png) |
+| [![Individual model overrides](docs/screenshots/review-model.png)](docs/screenshots/review-model.png) | [![Profile defaults and transport settings](docs/screenshots/review-instance.png)](docs/screenshots/review-instance.png) |
 
 An explicit model window overrides the profile window. Leave both blank to inherit the client template. Keep the auto-compaction threshold below the smallest active context window. The profile also controls web search, verbosity, WebSocket support, stream idle timeouts and retries. Retries stay with the same provider. Showing Fast in the menu does not activate it. Using it may incur additional charges.
 

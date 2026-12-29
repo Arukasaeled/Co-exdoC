@@ -1,3 +1,4 @@
+import gc
 import runpy,tkinter as tk
 from unittest.mock import Mock,patch
 from concurrent.futures import Future
@@ -9,6 +10,8 @@ import direct,deck
 
 class AppTest(TestCase):
     def setUp(self):
+        # Reclaim the previous Tk interpreter on this thread before starting workers.
+        gc.collect()
         deck.switch_image.cache_clear()
         deck.ui.svg.cache_clear()
         deck.ui.metrics.cache_clear()
@@ -38,7 +41,8 @@ class AppTest(TestCase):
     def finish(self):
         if not self.g["stopping"]:
             self.g["shutdown"]()
-        deck.switch_image.cache_clear()
-        deck.ui.svg.cache_clear()
-        deck.ui.metrics.cache_clear()
+        for worker in self.g["workers"]:
+            worker.shutdown(wait=True)
+        self.g.clear()
+        gc.collect()
         self.assertEqual(self.errors,[])

@@ -15,11 +15,42 @@ MOTION = True
 DARK = False
 
 def setup(win):
-    global SCALE,MOTION
-    SCALE = win.winfo_fpixels("1i") / 96
+    global SCALE
+    SCALE = ctypes.windll.user32.GetDpiForWindow(ctypes.c_void_p(win.winfo_id())) / 96
+    motion_preference()
+
+
+def motion_preference():
+    global MOTION
     flag = ctypes.c_int()
     if ctypes.windll.user32.SystemParametersInfoW(0x1042,0,ctypes.byref(flag),0):
         MOTION = bool(flag.value)
+
+def rescale_widgets(parent,old):
+    def scaled(value):
+        return round(int(value)*SCALE/old)
+    for child in parent.winfo_children():
+        if isinstance(child,(tk.Menu,tk.Toplevel)):
+            continue
+        if isinstance(child,Button):
+            child.render()
+            continue
+        if "font" in child.keys():
+            style=child.tk.splitlist(child["font"])
+            if len(style)>=2 and str(style[1]).startswith("-"):
+                child.configure(font=(style[0],scaled(style[1]),*style[2:]))
+        if "wraplength" in child.keys() and int(child["wraplength"]):
+            child.configure(wraplength=scaled(child["wraplength"]))
+        manager=child.winfo_manager()
+        if manager in ("grid","pack"):
+            info=getattr(child,manager+"_info")()
+            margins={}
+            for key in ("padx","pady","ipadx","ipady"):
+                values=info[key]
+                margins[key]=tuple(map(scaled,values)) if isinstance(values,tuple) else scaled(values)
+            getattr(child,manager+"_configure")(**margins)
+        rescale_widgets(child,old)
+
 
 def px(n):
     return round(n*SCALE)
@@ -31,6 +62,11 @@ def font(size=13,bold=False,face="Microsoft YaHei UI"):
 def metrics(style):
     return tkfont.Font(font=style)
 
+@lru_cache(maxsize=128)
+def label_width(style,text):
+    return metrics(style).measure(text)
+
+@lru_cache(maxsize=1024)
 def fit(text,style,width):
     f=metrics(style)
     if f.measure(text)<=width:
@@ -45,6 +81,8 @@ def fit(text,style,width):
     return text[:lo]+"…"
 
 PATHS={
+ "layers":'M2 8L12 2L22 8L12 14Z M2 12L12 18L22 12M2 16L12 22L22 16',
+ "more":'M5 12h.5M12 12h.5M19 12h.5',
  "add":'M12 4V20M4 12H20',
  "back":'M20 12H4M11 5L4 12L11 19',
  "play":'M6 4Q6 2.8 7.3 3.6L20 11Q21.6 12 20 13L7.3 20.4Q6 21.2 6 20Z',
@@ -102,7 +140,7 @@ def picture(parent,image):
     obj.image=image
     return obj
 
-ICONS={"批量关闭":"power","批量启动":"all","关闭":"power","全部关闭":"power","撤销关闭":"undo","关闭中":"clock",
+ICONS={"会话预览":"link","归档":"folder","更多":"more","环境检查":"sync","选项":"edit","定位实例":"search","批量关闭":"power","批量启动":"all","关闭":"power","全部关闭":"power","撤销关闭":"undo","关闭中":"clock",
        "获取模型":"sync","获取中":"clock","添加供应商":"add",
        "查看原因":"clock","新建实例":"add","读取会话链接":"link","返回实例":"back","从 CC Switch 导入":"import",
        "全部启动":"all","刷新":"sync","复制":"copy","编辑":"edit","启动直连":"play",
@@ -125,6 +163,8 @@ class Button(tk.Button):
         self.render()
 
     def mark(self,k,v):
+        if getattr(self,k)==v:
+            return
         setattr(self,k,v)
         self.render()
 
@@ -150,11 +190,13 @@ class Button(tk.Button):
             fg,fill,border="#7e889d","#edf0f5","#edf0f5"
         elif self.hover:
             fill=press if self.down else hover
+        elif DARK and self.kind=="tint":
+            fill,border,fg="#283f67","#334e7c","#c2d9ff"
         if self.focused:
             border="#737bff"
         h=32 if self.small else 36
         size=16
-        w=round(metrics(font(13,True)).measure(text)/SCALE)+(20 if key else 0)+(20 if self.small else 26)
+        w=round(label_width(font(13,True),text)/SCALE)+(20 if key else 0)+(20 if self.small else 26)
         img=rounded(w,h,9,fill,border)
         if key:
             img+=glyph(key,10 if self.small else 13,(h-size)/2,size,fg)
