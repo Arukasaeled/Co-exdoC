@@ -32,13 +32,15 @@ class Editor(AppTest):
         box=self.g["sheet"]
         for key,value in dict(name="Sandbox",url="https://provider.invalid/v1",key="dummy").items():
             box.values[key].set(value)
-        self.click_caption("创建实例")
-        for _ in range(30):
-            if not self.g["sheet"] and len(self.g["rows"])==1:
-                break
-            self.spin()
+        with patch.object(box.tuning,"load",side_effect=AssertionError("unexpected reload during save")):
+            self.click_caption("创建实例")
+            for _ in range(30):
+                if not self.g["sheet"] and len(self.g["rows"])==1:
+                    break
+                self.spin()
         self.assertIsNone(self.g["sheet"])
         self.assertFalse(box.winfo_ismapped())
+        self.assertEqual(box.values["key"].get(),"")
         self.assertEqual(len(direct.read_cards()),1)
         self.assertEqual(len(self.g["home"].visible),1)
         for action in ("返回实例","取消"):
@@ -47,6 +49,28 @@ class Editor(AppTest):
             self.click_caption(action)
             self.assertIsNone(self.g["sheet"])
             self.assertFalse(box.winfo_ismapped())
+
+    def test_return_from_dirty_editor_then_reopen(self):
+        self.source.set_result((None,{"alpha":{},"beta":{}}))
+        self.g["edit_profile"]()
+        self.spin()
+        box=self.g["sheet"]
+        box.values["name"].set("draft")
+        box.tuning.book.select(1)
+        box.tuning.values["alias"].set("old alias")
+        self.spin()
+        with patch("tkinter.messagebox.askyesnocancel",side_effect=[None,False]):
+            self.click_caption("返回实例")
+            self.assertIs(self.g["sheet"],box)
+            self.assertEqual(box.values["name"].get(),"draft")
+            self.click_caption("返回实例")
+        self.assertFalse(box.winfo_ismapped())
+        self.g["edit_profile"]()
+        self.spin()
+        self.assertFalse(box.dirty())
+        self.assertEqual(box.values["name"].get(),"")
+        self.assertEqual(box.tuning.values["alias"].get(),"")
+        self.assertEqual(direct.read_cards(),[])
 
     def test_late_catalog_and_close(self):
         self.g['edit_profile']()

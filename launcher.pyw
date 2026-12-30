@@ -319,8 +319,6 @@ def close_sheet(saved=False,exiting=False):
     if sheet is None:
         return True
     previous=sheet
-    if hasattr(previous,"stop_read"):
-        previous.stop_read()
     if previous is editor_box and not saved:
         if previous.saving:
             previous.feedback("正在保存，请等待写入完成。")
@@ -332,15 +330,19 @@ def close_sheet(saved=False,exiting=False):
             if choice:
                 previous.save(exiting)
                 return False
+    # Unmap first. Focus, list navigation and form cleanup must never leave a
+    # visible sheet whose callbacks already think we are on the home screen.
+    previous.place_forget()
     sheet=None
+    if previous is editor_box:
+        previous.dismiss()
+    else:
+        if hasattr(previous,"stop_read"):
+            previous.stop_read()
+        previous.destroy()
     home.focus_set()
     if previous is editor_box and home.row_id and not saved:
         home.locate(home.row_id)
-    if previous is editor_box:
-        previous.reset()
-        previous.place_forget()
-    else:
-        previous.destroy()
     return True
 
 
@@ -590,7 +592,7 @@ def build_editor():
         choices.focus(slug)
         choices.selection_set(slug)
         choices.focus_set()
-        browse=        browse=(mouse and event.x>px(26)) or event.keysym=="Return"
+        browse=(mouse and event.x>px(26)) or event.keysym=="Return"
         picked=selected_ids()
         if slug not in picked and browse:
             if not messagebox.askokcancel("启用并编辑",f"{slug}\n尚未启用。确认后加入此实例并打开参数页。",parent=box):
@@ -634,6 +636,8 @@ def build_editor():
 
     def invalidate(*args):
         nonlocal request_id
+        if sheet is not box:
+            return
         request_id+=1
         if box.network:
             box.network.cancel()
@@ -759,20 +763,27 @@ def build_editor():
         return not box.loading and bool(values["key"].get() or values["header"].get() or snapshot()!=box.saved_state)
     box.dirty=dirty
     retry=button(actions,"重试目录",lambda:load_templates(True),small=True)
-    def reset():
+    def dismiss():
         nonlocal old,headers,models,request_id
         box.session+=1
         box.loading=False
-        busy("")
         if box.read_job:
             box.read_job.cancel()
             box.read_job=None
         request_id+=1
         if box.network:
             box.network.cancel()
-        retry.pack_forget()
+            box.network=None
         old,headers,models={},{},{}
-        tuning.load({},{})
+        values["key"].set("")
+        values["header"].set("")
+        busy("")
+
+    def reset():
+        # Only rebuild the controls when starting a new draft. The previous
+        # save has already committed by the time dismiss() is called.
+        dismiss()
+        retry.pack_forget()
         selection.replace([])
         selection.touched=False
         selection.focused=""
@@ -832,6 +843,7 @@ def build_editor():
         box.area.yview_moveto(0)
         name.focus_set()
     box.reset=reset
+    box.dismiss=dismiss
     box.begin=begin
     return box
 
