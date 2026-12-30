@@ -1,8 +1,53 @@
 from app_fixture import AppTest
 from unittest.mock import patch
 from parameters import compile_settings, InvalidField
+import tkinter as tk
+import direct
+
+
+def find_button(parent, text):
+    for widget in parent.winfo_children():
+        if isinstance(widget,tk.Button) and widget["text"]==text:
+            return widget
+        found=find_button(widget,text)
+        if found is not None:
+            return found
 
 class Editor(AppTest):
+    def click_caption(self,text):
+        button=find_button(self.g["sheet"],text)
+        self.assertTrue(button.winfo_ismapped())
+        self.assertEqual(button.winfo_children(),[])
+        y=button.winfo_height()//2
+        center=button.winfo_width()//2
+        for event,x in [("<Enter>",3),("<Motion>",center),("<ButtonPress-1>",center),
+                        ("<ButtonRelease-1>",center)]:
+            button.event_generate(event,x=x,y=y)
+        self.spin(100)
+
+    def test_create_then_back_using_pointer(self):
+        self.source.set_result((None,{"alpha":{},"beta":{}}))
+        self.g["edit_profile"]()
+        self.spin()
+        box=self.g["sheet"]
+        for key,value in dict(name="Sandbox",url="https://provider.invalid/v1",key="dummy").items():
+            box.values[key].set(value)
+        self.click_caption("创建实例")
+        for _ in range(30):
+            if not self.g["sheet"] and len(self.g["rows"])==1:
+                break
+            self.spin()
+        self.assertIsNone(self.g["sheet"])
+        self.assertFalse(box.winfo_ismapped())
+        self.assertEqual(len(direct.read_cards()),1)
+        self.assertEqual(len(self.g["home"].visible),1)
+        for action in ("返回实例","取消"):
+            self.g["edit_profile"]()
+            self.spin()
+            self.click_caption(action)
+            self.assertIsNone(self.g["sheet"])
+            self.assertFalse(box.winfo_ismapped())
+
     def test_late_catalog_and_close(self):
         self.g['edit_profile']()
         box=self.g['sheet']

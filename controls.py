@@ -155,7 +155,7 @@ class Button(tk.Button):
         self.base=parent["bg"]
         super().__init__(parent,text=text,command=action,cursor="hand2",bg=self.base,activebackground=self.base,
                          font=font(13,True),bd=0,highlightthickness=0,relief="flat",takefocus=True,
-                         padx=0,pady=0,overrelief="flat",compound="none")
+                         padx=0,pady=0,overrelief="flat",compound="center")
         for ev,flag,on in (("Enter","hover",True),("Leave","hover",False),("ButtonPress-1","down",True),
                            ("ButtonRelease-1","down",False),("FocusIn","focused",True),("FocusOut","focused",False)):
             self.bind("<"+ev+">",lambda e,k=flag,v=on:self.mark(k,v))
@@ -195,17 +195,12 @@ class Button(tk.Button):
         if self.focused:
             border="#737bff"
         h=32 if self.small else 36
-        size=16
-        w=round(label_width(font(13,True),text)/SCALE)+(20 if key else 0)+(20 if self.small else 26)
+        size=14 if self.small else 16
+        w=round(label_width(font(13,True),text)/SCALE)+(26 if key else 0)+(20 if self.small else 26)
         img=rounded(w,h,9,fill,border)
         if key:
-            img+=glyph(key,10 if self.small else 13,(h-size)/2,size,fg)
-        # A separate text child keeps the native Tk button keyboard bindings.
+            img+=glyph(key,6 if self.small else 7,(h-size)/2,size,fg)
+        # One native hit target: moving between the caption and icon must not
+        # generate a leave on the button or require synthetic click forwarding.
         self.image=svg(w,h,img)
-        self.configure(image=self.image,disabledforeground=fg)
-        if not hasattr(self,'caption'):
-            self.caption=tk.Label(self,bd=0,padx=0,pady=0,font=font(13,True),cursor="hand2")
-            for event in ("<ButtonPress-1>","<ButtonRelease-1>"):
-                self.caption.bind(event,lambda e,ev=event:self.event_generate(ev,x=e.x+self.caption.winfo_x(),y=e.y+self.caption.winfo_y()))
-        self.caption.configure(text=text,bg=fill,fg=fg)
-        self.caption.place(relx=.5,rely=.5,x=px(11 if key else 0),y=int(self.down),anchor="center")
+        self.configure(image=self.image,fg=fg,activeforeground=fg,disabledforeground=fg)
