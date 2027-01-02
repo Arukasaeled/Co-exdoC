@@ -1,6 +1,6 @@
 from app_fixture import AppTest
 from unittest.mock import patch
-from parameters import compile_settings, InvalidField
+from prism.parameters import compile_settings, InvalidField
 import tkinter as tk
 import direct
 
@@ -124,7 +124,7 @@ class Editor(AppTest):
         self.assertEqual(box.selection.project('beta',''),['beta','alpha'])
 
     def test_small_window_and_single_write(self):
-        from controls import px
+        from prism.controls import px
         from concurrent.futures import Future
         self.w.geometry(f"{px(865)}x{px(422)}")
         self.g['edit_profile']()
@@ -175,7 +175,7 @@ class Editor(AppTest):
         self.assertEqual([c.id for c,*_ in h.visible],["18"])
 
     def test_interrupt_tabs_and_scroll(self):
-        import controls
+        from prism import controls
         self.w.geometry(f"{controls.px(865)}x{controls.px(422)}")
         self.source.set_result((None,{"alpha":{"context_window":128000}}))
         g=self.g

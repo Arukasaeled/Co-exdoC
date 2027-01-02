@@ -5,13 +5,13 @@
 <p align="center"><strong>Run independent Codex desktop profiles side by side on Windows.</strong></p>
 <p align="center"><a href="README.md">简体中文</a> · English</p>
 
-<p align="center"><strong><a href="https://github.com/Arukasaeled/Co-exdoC/releases/latest/download/Co-exdoC-Windows-x64.exe">Download for Windows x64 (.exe)</a></strong> · <a href="https://github.com/Arukasaeled/Co-exdoC/releases/latest">Release notes</a></p>
+<p align="center"><strong><a href="https://github.com/Arukasaeled/Co-exdoC/releases/latest/download/Co-exdoC-Windows-x64.exe">Download published Windows x64 release (.exe)</a></strong> · <a href="https://github.com/Arukasaeled/Co-exdoC/releases/latest">Release notes</a></p>
 
 Keep a coding session open with one provider while a second window reviews changes with another. Co-exdoC launches the installed Codex desktop app with a separate configuration, API key, model catalog and local conversation history for each profile.
 
-![Co-exdoC running on Windows in dark mode](docs/screenshots/review-list-dark.png)
+![Co-exdoC running on Windows in dark mode with an optical PCB dial, connection gate and model pins](docs/screenshots/prism-dark.png)
 
-*Captured on Windows. Profile names, domains, models and runtime states are examples. The app interface is in Simplified Chinese.*
+*The preview shows the current Windows source build. Blue and cyan highlights follow the irregular rim while colored-pencil marks and oil paint flow beneath the glass. The animation continues when the pointer leaves. Clicks send ripples across the paint while text, controls and transparent gaps stay in place. Profile names, domains, models and runtime statuses are synthetic.*
 
 ## Quick start
 
@@ -21,7 +21,7 @@ The executable is unsigned. Windows may display an unknown publisher warning. Ch
 
 ### Run from source (optional)
 
-Install the Microsoft Store version of Codex (`OpenAI.Codex`) and Python with **Tk 9**. The UI uses Tk 9's SVG support. Tested with Python 3.14.7 and Tk 9.0.4. Run these commands in PowerShell and check that the Tk version starts with 9.
+Install the Microsoft Store version of Codex (`OpenAI.Codex`) and Python with **Tk 9**. The UI uses Tk 9 for SVGs and Windows Direct3D 11 for the shell, with WARP as the software fallback. Tested with Python 3.14.7 and Tk 9.0.4. Run these commands in PowerShell and check that the Tk version starts with 9.
 
 ```powershell
 git clone https://github.com/Arukasaeled/Co-exdoC.git
@@ -36,16 +36,19 @@ Alternatively, extract the [ZIP archive](https://github.com/Arukasaeled/Co-exdoC
 
 | Light theme | New profile |
 | --- | --- |
-| [![Light theme](docs/screenshots/review-list-light.png)](docs/screenshots/review-list-light.png) | [![Connection settings and launch preview](docs/screenshots/review-connection.png)](docs/screenshots/review-connection.png) |
+| [![Light theme](docs/screenshots/prism-light.png)](docs/screenshots/prism-light.png) | [![Connection settings and launch preview](docs/screenshots/prism-create.png)](docs/screenshots/prism-create.png) |
 
 ## Using the launcher
 
-- **新建实例** (`Ctrl+N`) creates a profile. Enter a name, HTTPS base URL and API key. Click **获取模型** to request the model list using the key and any extra headers. Search and select models on the left, then choose a default on the right. You can also type a model ID manually. Click **创建实例** to save and **启动直连** to launch.
+- Scroll over the left-side instance dial or click an adjacent slot to load its settings. Instance and model lists glide to a stop after a wheel burst. With focus on the workbench background, use the arrow keys to switch profiles and Enter to launch or focus. The **+** on the lower bezel creates a new profile.
+- Drag the rim or title to move the window. Drag the lower-right edge of the upper screen to resize it. Transparent areas pass clicks through to the desktop. The lens follows the pointer even outside the window. Turn off pointer lighting to disable this tracking. Minimizing the window pauses rendering. The launcher respects the Windows animation setting.
+- Scroll the profile overview and model list with the wheel or a precision touchpad. Scrolling slows to a stop on a whole row. Reverse direction to change course immediately or click to stop.
+- **新建实例** (`Ctrl+N`) creates a profile. Enter a name, HTTPS base URL and API key. Click **获取模型** to request the model list using the key and any extra headers. Search and select models in the library on the right. Click a star or press `Ctrl+D` in the list to set the default. You can also type a model ID manually. Click **创建实例** to save and **启动直连** to launch.
 - **更多 → 复制为新实例** duplicates the provider settings and starts with an empty conversation history. **编辑** changes settings for the next full launch. Save with `Ctrl+Enter`.
 - **会话预览** shows local questions and answers in groups of up to five turns. Older messages with no phase are labeled and may include progress updates. Select the text you want to transfer. No automatic sharing or history merging occurs.
 - **批量启动** and **批量关闭** let you choose the current results or all profiles. Check the hidden count before confirming. You have three seconds to undo a batch quit.
 - Use F6 for the keyboard list, arrow keys to select a row and Shift+F10 for more actions. Archive a stopped profile from **更多** and restore it from **归档**.
-- Search with `Ctrl+K`, refresh with `F5`, or drag the window shade to change themes with the mouse. `Ctrl+T` also toggles the theme.
+- Search with `Ctrl+K`, refresh with `F5`, or drag the shade on the [search screen](docs/screenshots/prism-search.png) to change themes with the mouse. `Ctrl+T` also toggles the theme.
 - **从 CC Switch 导入** is an optional read-only import. Existing local records are preserved. Neither CC Switch nor the default Codex window needs to stay open.
 
 ## Model and profile settings
@@ -54,7 +57,7 @@ Click a checkbox to include a model. Click its name to edit the display name, co
 
 | Model settings | Profile defaults |
 | --- | --- |
-| [![Individual model overrides](docs/screenshots/review-model.png)](docs/screenshots/review-model.png) | [![Profile defaults and transport settings](docs/screenshots/review-instance.png)](docs/screenshots/review-instance.png) |
+| [![Individual model overrides](docs/screenshots/prism-model.png)](docs/screenshots/prism-model.png) | [![Profile defaults and transport settings](docs/screenshots/prism-options.png)](docs/screenshots/prism-options.png) |
 
 An explicit model window overrides the profile window. Leave both blank to inherit the client template. Keep the auto-compaction threshold below the smallest active context window. The profile also controls web search, verbosity, WebSocket support, stream idle timeouts and retries. Retries stay with the same provider. Showing Fast in the menu does not activate it. Using it may incur additional charges.
 

@@ -5,7 +5,8 @@ from concurrent.futures import Future
 from pathlib import Path
 import tempfile
 from unittest import TestCase
-import direct,deck
+import direct
+from prism import deck
 
 
 class AppTest(TestCase):

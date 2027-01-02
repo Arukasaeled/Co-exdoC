@@ -4,9 +4,9 @@ from tkinter import ttk
 from decimal import Decimal
 import re
 
-import controls as ui
-from controls import Button, px, font
-from studio import TabRail, ScrollArea
+from prism import controls as ui
+from prism.controls import Button, px, font
+from prism.studio import TabRail, ScrollArea
 from direct import Problem, effort_levels, EFFORTS, check_compact, MODEL_FIELDS
 
 AUTO = "自动"
@@ -46,8 +46,7 @@ class Parameters:
     def __init__(self, box, panel, label, select_default):
         self.set_default=select_default
         self.book=ttk.Notebook(panel,style="Settings.TNotebook",takefocus=False)
-        self.rail=TabRail(panel,self.book)
-        self.rail.pack(fill="x")
+        self.rail=TabRail(box,self.book)
         self.book.pack(fill="both",expand=True)
         self.areas=[]
         self.pages=[]
@@ -66,8 +65,8 @@ class Parameters:
                         wheel.pack_forget()
             area.configure(yscrollcommand=adjust)
             area.pack(fill="both",expand=True)
-            frame=tk.Frame(area,bg=panel["bg"],padx=px(1),pady=px(10))
-            frame.columnconfigure((0,1),weight=1,uniform="half")
+            frame=tk.Frame(area,bg=panel["bg"],padx=px(1),pady=px(5))
+            frame.columnconfigure((0,1) if len(self.pages)==0 else (0,1,2),weight=1,uniform="field")
             token=area.create_window(0,0,window=frame,anchor="nw")
             area.bind("<Configure>",lambda e,a=area,t=token:a.itemconfigure(t,width=e.width))
             frame.bind("<Configure>",lambda e,a=area:a.configure(scrollregion=a.bbox("all")))
@@ -87,13 +86,14 @@ class Parameters:
         self.undo={}
         self.on_change=lambda:None
         def cell(parent,row,column,title):
-            group=tk.Frame(parent,bg=ui.PAPER)
-            group.grid(row=row,column=column,sticky="nsew",padx=(0,px(10)) if not column else (px(10),0),pady=(0,px(10)))
-            label(group,title,12,ui.MUTED,True).pack(anchor="w",pady=(0,px(5)))
+            group=tk.Frame(parent,bg=ui.CLEAR)
+            group.grid(row=row,column=column,sticky="nsew",padx=(px(7) if column else 0,px(7) if column<2 else 0),pady=(0,px(7)))
+            label(group,title,12,ui.MUTED,True).pack(anchor="w",pady=(0,px(3)))
             return group
         self.cell=cell
         def field(parent,idx,key,caption,choices=None):
-            group=cell(parent,idx//2,idx%2,caption)
+            row,col=divmod(idx-(2 if parent is model else 0),3)
+            group=cell(parent,row+int(parent is model),col,caption)
             self.values[key]=var=tk.StringVar(box)
             if choices is None:
                 widget=ttk.Entry(group,textvariable=var,width=1,font=font(),style="Settings.TEntry")
@@ -102,8 +102,8 @@ class Parameters:
             widget.pack(fill="x")
             self.inputs[key]=widget
 
-        head=tk.Frame(model,bg=ui.PAPER)
-        head.grid(row=0,column=0,columnspan=2,sticky="ew",pady=(0,px(13)))
+        head=tk.Frame(model,bg=ui.CLEAR)
+        head.grid(row=0,column=0,columnspan=3,sticky="ew",pady=(0,px(8)))
         self.target=ttk.Combobox(head,textvariable=self.name,state="readonly",font=font(14,True),width=4,style="Settings.TCombobox")
         self.target.grid(row=0,column=0,sticky="ew")
         head.columnconfigure(0,weight=1)
@@ -118,14 +118,14 @@ class Parameters:
         field(model,4,"input","输入类型",INPUTS)
         field(model,5,"fast","快速模式",FAST)
         field(model,6,"effort","默认推理强度",[AUTO])
-        self.meter=tk.Canvas(model,bg=ui.PAPER,height=px(54),width=1,highlightthickness=0)
-        self.meter.grid(row=3,column=1,sticky="nsew",padx=(px(10),0),pady=(0,px(10)))
+        self.meter=tk.Canvas(model,bg=ui.CLEAR,height=px(54),width=1,highlightthickness=0)
+        self.meter.grid(row=2,column=2,sticky="nsew",padx=(px(7),0),pady=(0,px(7)))
         self.meter.bind("<Configure>",lambda e:self.draw_meter())
         self.limits=None
         self.level_label=label(model,"可选推理档位",12,ui.MUTED,True)
-        self.level_label.grid(row=4,column=0,columnspan=2,sticky="w",pady=(0,px(6)))
-        checks=tk.Frame(model,bg=ui.PAPER)
-        checks.grid(row=5,column=0,columnspan=2,sticky="ew")
+        self.level_label.grid(row=3,column=0,columnspan=3,sticky="w",pady=(0,px(4)))
+        checks=tk.Frame(model,bg=ui.CLEAR)
+        checks.grid(row=4,column=0,columnspan=3,sticky="ew")
         self.flags={}
         for i,key in enumerate(EFFORTS):
             var=self.flags[key]=tk.BooleanVar(box)
@@ -134,7 +134,7 @@ class Parameters:
             checks.columnconfigure(i,weight=1)
             check.grid(row=0,column=i,sticky="ew",ipady=px(1),padx=(0,px(4) if i<8 else 0))
         self.model_hint=label(model,"",12,ui.MUTED,wraplength=px(540),justify="left")
-        self.model_hint.grid(row=6,column=0,columnspan=2,sticky="w",pady=(px(8),0))
+        self.model_hint.grid(row=5,column=0,columnspan=3,sticky="w",pady=(px(7),0))
 
         field(options,0,"context","默认上下文  /  tokens")
         field(options,1,"compact","自动压缩阈值  /  tokens")
@@ -145,9 +145,9 @@ class Parameters:
         field(options,6,"request","请求失败重试次数")
         field(options,7,"stream","流式中断重试次数")
         label(options,"留空沿用客户端默认值。窗口可填 128k、1m，重试仅访问当前供应商。",12,
-              ui.MUTED,wraplength=px(530),justify="left").grid(row=4,column=0,columnspan=2,sticky="w")
+              ui.MUTED,wraplength=px(530),justify="left").grid(row=3,column=0,columnspan=3,sticky="w")
         for key in ("window","context","input","fast","effort","compact"):
-            self.values[key].trace_add("write",self.preview)
+            ui.watch(box,self.values[key],self.preview)
         box.area=self.areas[0]
         self.book.bind("<<NotebookTabChanged>>",lambda _:setattr(box,"area",self.areas[self.book.index("current")]),add="+")
         self.book.winfo_toplevel().bind("<FocusIn>",lambda e:self.reveal(e.widget),add="+")
@@ -173,29 +173,34 @@ class Parameters:
 
     def set_values(self,**items):
         for key,value in items.items():
-            self.values[key].set("" if value is None else str(value))
+            value="" if value is None else str(value)
+            if self.values[key].get()!=value:
+                self.values[key].set(value)
 
     def load(self,old,templates):
         self.templates=templates
-        self.book.select(0)
+        if self.book.index("current")!=0:
+            self.book.select(0)
         self.rail.cancel()
         self.rail.move_bar(0)
         for area in self.areas:
             area.cancel()
-            area.yview_moveto(0)
-        self.current=""
-        self.ids=[]
+            if area.yview()[0]:
+                area.yview_moveto(0)
+        self.current=old.get("model","")
         self.drafts={}
         self.undo.clear()
-        self.name.set("")
-        self.target.configure(values=[])
-        self.book.tab(1,state="disabled")
-        self.rail.colors()
+        if self.name.get()!=self.current:
+            self.name.set(self.current)
+        if not self.ids:
+            self.book.tab(1,state="disabled")
+            self.rail.colors()
         self.defaults={r["model"]:dict(r) for r in old.get("models",[])}
         cfg=old.get("settings",{})
         p=old.get("transport",{})
         if cfg.get("model_reasoning_effort") and old.get("model") in self.defaults:
             self.defaults[old["model"]].setdefault("defaultEffort",cfg["model_reasoning_effort"])
+        self.populating=True
         self.set_values(context=cfg.get("model_context_window"),compact=cfg.get("model_auto_compact_token_limit"),
                         search=choice(SEARCH,cfg.get("web_search")),detail=choice(DETAIL,cfg.get("model_verbosity")),
                         ws="允许 WebSocket" if old.get("websockets") else "HTTP / SSE",
@@ -203,6 +208,7 @@ class Parameters:
                         request=p.get("request_max_retries"),stream=p.get("stream_max_retries"))
 
         self.populate()
+        self.mark_default()
 
     def baseline(self,slug):
         row=self.defaults.get(slug,{})
@@ -240,10 +246,12 @@ class Parameters:
     def update_ids(self,ids):
         if ids==self.ids:
             return
+        enabled=bool(self.ids)
         self.ids=ids
         self.target.configure(values=ids)
-        self.book.tab(1,state="normal" if ids else "disabled")
-        self.rail.colors()
+        if enabled!=bool(ids):
+            self.book.tab(1,state="normal" if ids else "disabled")
+            self.rail.colors()
         if self.current not in ids:
             if not ids and self.book.index("current")==1:
                 self.book.select(0)
@@ -254,9 +262,10 @@ class Parameters:
     def mark_default(self):
         active=bool(self.ids and self.current==self.ids[0])
         if active or not self.ids:
-            self.star.grid_remove()
-            self.current_default.grid(row=0,column=1,padx=px(15))
-        else:
+            if not self.current_default.winfo_manager():
+                self.star.grid_remove()
+                self.current_default.grid(row=0,column=1,padx=px(15))
+        elif not self.star.winfo_manager():
             self.current_default.grid_remove()
             self.star.grid()
 
@@ -276,7 +285,9 @@ class Parameters:
         self.populating=True
         self.set_values(**{k:v for k,v in draft.items() if k!="levels"})
         for k,var in self.flags.items():
-            var.set(k in draft["levels"] or k==draft["effort"])
+            checked=k in draft["levels"] or k==draft["effort"]
+            if var.get()!=checked:
+                var.set(checked)
         self.changed_efforts()
         self.populating=False
         self.preview()
@@ -292,12 +303,12 @@ class Parameters:
         caption="压缩阈值" if compact else "最小窗口"
         c.create_text(0,px(10),text=caption+" / 当前窗口",fill=ui.MUTED,font=font(12,True),anchor="w")
         c.create_text(width,px(10),text=source,fill=ui.ACCENT,font=font(11),anchor="e")
-        for i in range(36):
-            color=ui.LINE if i>=ratio*36 else "#e97848" if compact and limit and compact>=limit else ui.ACCENT
-            c.create_rectangle(round(width*i/36),px(29),round(width*(i+1)/36)-px(2),px(43),fill=color,width=0)
+        for i in range(20):
+            color=ui.LINE if i>=ratio*20 else "#e97848" if compact and limit and compact>=limit else ui.ACCENT
+            c.create_rectangle(round(width*i/20),px(24),round(width*(i+1)/20)-px(2),px(32),fill=color,width=0)
         def units(n):
             return "未知" if not n else f"{n//1000}k" if n%1000==0 else f"{n:,}"
-        c.create_text(width,px(53),text=units(compact or limit)+" / "+units(value),font=font(11,True,"Segoe UI"),
+        c.create_text(width,px(46),text=units(compact or limit)+" / "+units(value),font=font(11,True,"Segoe UI"),
                       fill=ui.INK,anchor="e")
 
     def preview(self,*args):
@@ -346,8 +357,10 @@ class Parameters:
         fast=self.values["fast"].get()
         if fast=="跟随模板":
             fast=("Fast 可选" if any(t["id"]=="priority" for t in template.get("service_tiers",[])) else "Fast 未声明")+"（模板）"
-        self.model_hint.configure(text=f"{features}   ·   推理 {effort}   ·   {fast}\n"
-            + (f"压缩阈值须低于 {limit:,}。 " if limit else "")+"实际能力与 Fast 费用以供应商为准。")
+        hint=(f"{features}   ·   推理 {effort}   ·   {fast}\n"
+              + (f"压缩阈值须低于 {limit:,}。 " if limit else "")+"实际能力与 Fast 费用以供应商为准。")
+        if self.model_hint["text"]!=hint:
+            self.model_hint.configure(text=hint)
 
     def restore(self):
         slug=self.current
@@ -366,8 +379,9 @@ class Parameters:
 
     def changed_efforts(self):
         items=[AUTO]+[k for k,v in self.flags.items() if v.get()]
-        self.inputs["effort"].configure(values=items)
-        self.level_label.configure(text=f"可选推理档位    {len(items)-1} / {len(self.flags)}")
+        if tuple(items)!=self.inputs["effort"]["values"] or self.level_label["text"]=="可选推理档位":
+            self.inputs["effort"].configure(values=items)
+            self.level_label.configure(text=f"可选推理档位    {len(items)-1} / {len(self.flags)}")
         if self.values["effort"].get() not in items:
             self.values["effort"].set(AUTO)
 

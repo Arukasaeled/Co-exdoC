@@ -9,6 +9,7 @@ import tkinter
 
 from PyInstaller.__main__ import run
 from PyInstaller.archive.readers import CArchiveReader
+from prism.d3d import compile_shader
 
 
 def main():
@@ -28,12 +29,20 @@ def main():
         source=next(p for p in files(package) if ".dist-info/" in str(p) and str(p).endswith(suffix))
         shutil.copyfile(source.locate(),licenses/(package+".txt"))
     name="Co-exdoC-Windows-x64"
-    assets=["assets/FloorMirror.ico","assets/codex.ico","codex.recipe.json","quit-instance.ps1"]
+    assets=["assets/FloorMirror.ico","assets/codex.ico","assets/Nocturne.png","assets/Orbit.png","assets/Gate.png",
+            "assets/Inlay.png","assets/Keycap.png","assets/Current.webp","assets/Pigment.webp","assets/Contour.png",
+            "codex.recipe.json","quit-instance.ps1",
+            "prism/paint.hlsl","prism/circuit.hlsl"]
     args=["--onefile","--windowed","--noupx","--icon",str(Path(assets[0]).resolve()),"--name",name,
           "--distpath",str(output),"--specpath",str(build),"--workpath",str(build/"work")]
     for item in [*map(Path,assets),*licenses.glob("*.txt")]:
         dest="licenses" if item.parent==licenses else item.parent.as_posix()
         args.extend(["--add-data",f"{item.resolve()}:{dest}"])
+    for stage in ("vs","ps"):
+        shader=build/f"paint.{stage}.cso"
+        shader.write_bytes(compile_shader(stage.encode()))
+        args.extend(["--add-data",f"{shader.resolve()}:prism"])
+        assets.append(f"prism/{shader.name}")
     run([*args,str(Path("launcher.pyw").resolve())])
     exe=output/(name+".exe")
     bundled={p.replace(chr(92),"/") for p in CArchiveReader(str(exe)).toc}

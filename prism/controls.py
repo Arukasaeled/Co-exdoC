@@ -1,5 +1,7 @@
 """Lightweight Tk 9 controls. All artwork is local and scaled to the display."""
 import ctypes
+import time
+from prism.scene import MINIMUM, spring
 import tkinter as tk
 from functools import lru_cache
 from tkinter import font as tkfont
@@ -13,10 +15,28 @@ ACCENT = "#5056d9"
 SCALE = 1
 MOTION = True
 DARK = False
+# Only this exact colour is clear in the layered child. Keep it close to the
+# ink under the silk-screen so antialiased glyphs retain their dark edges.
+CLEAR = "#13284b"
+
+def watch(owner,variable,callback):
+    # Tcl retains the callback, which can in turn own the entire form.
+    # Remove it with the widget, even when the Python objects form a cycle.
+    token=variable.trace_add("write",callback)
+    owner.bind("<Destroy>",lambda e:variable.trace_remove("write",token),add="+")
+
+def display_scale(win):
+    # Fit the entire painted silhouette on a small high-DPI display.
+    import win32api
+    hwnd=win.winfo_id()
+    dpi=ctypes.windll.user32.GetDpiForWindow(ctypes.c_void_p(hwnd)) or 96
+    x,y,r,b=win32api.GetMonitorInfo(win32api.MonitorFromWindow(hwnd,2))["Work"]
+    return min(dpi/96,(r-x)/(MINIMUM[0]+8),(b-y)/(MINIMUM[1]+8))
+
 
 def setup(win):
     global SCALE
-    SCALE = ctypes.windll.user32.GetDpiForWindow(ctypes.c_void_p(win.winfo_id())) / 96
+    SCALE = display_scale(win)
     motion_preference()
 
 
@@ -34,7 +54,6 @@ def rescale_widgets(parent,old):
             continue
         if isinstance(child,Button):
             child.render()
-            continue
         if "font" in child.keys():
             style=child.tk.splitlist(child["font"])
             if len(style)>=2 and str(style[1]).startswith("-"):
@@ -120,27 +139,19 @@ def icon(name, size=16, color=MUTED):
     return svg(size,size,glyph(name,0,0,size,color))
 
 def folder(index):
-    # Offset sheets inside a translucent folder, inspired by LeiBox's folder interaction.
-    a,b,c=[("#554ac9","#9799ff","#6555da"),("#156d91","#6ccee1","#1994b9"),
-           ("#aa541e","#ffbf7b","#ef8253"),("#296d5c","#7bdbc0","#2fa88c"),
-           ("#943d76","#f6a5d5","#d35f9e")][index%5]
-    return svg(46,44,f'''
-    <defs><linearGradient id="f" x1="0" y1="0" x2="0.2" y2="1">
-    <stop offset="0" stop-color="{b}"/><stop offset="1" stop-color="{c}"/></linearGradient></defs>
-    <ellipse cx="23" cy="38" rx="17" ry="3.5" fill="{a}" opacity=".12"/>
-    <path d="M4 10Q4 6 8 6H17L22 10H38Q42 10 42 14V34Q42 38 38 38H8Q4 38 4 34Z" fill="{a}"/>
-    <rect x="7" y="11" width="30" height="20" rx="3" fill="{b}" transform="rotate(-9 22 20)"/>
-    <rect x="9" y="12" width="30" height="20" rx="3" fill="#fff" transform="rotate(4 22 22)"/>
-    <path d="M3 19Q2.5 15 7 15H39Q43.5 15 43 19L41 34Q40.5 38 36 38H10Q5.5 38 5 34Z" fill="url(#f)" stroke="{b}" stroke-width=".8"/>
-    <path d="M7 16H39" stroke="#fff" opacity=".55"/>
-    <path d="M17 23L21 26.5L17 30M24 30H29" stroke="#fff" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.1"/>''')
+    tint=("#deb674","#9ebce1","#88beb3","#c1afde","#ebb58a")[index%5] if DARK else (
+          "#946132","#315690","#1d6559","#664793","#934f39")[index%5]
+    return svg(42,42,f'''
+    <path d="M21 2L37 11V31L21 40L5 31V11Z" fill="{tint}" fill-opacity=".09" stroke="{tint}" stroke-width="1.15"/>
+    <path d="M21 10L30 15V26L21 31L12 26V15ZM12 15L21 20L30 15M21 20V31"
+          stroke="{tint}" stroke-width="1.6" fill="none" stroke-linejoin="round"/>''')
 
 def picture(parent,image):
     obj=tk.Label(parent,image=image,bg=parent["bg"],bd=0,padx=0,pady=0)
     obj.image=image
     return obj
 
-ICONS={"会话预览":"link","归档":"folder","更多":"more","环境检查":"sync","选项":"edit","定位实例":"search","批量关闭":"power","批量启动":"all","关闭":"power","全部关闭":"power","撤销关闭":"undo","关闭中":"clock",
+ICONS={"返回工作台":"back","会话预览":"link","归档":"folder","更多":"more","环境检查":"sync","选项":"edit","定位实例":"search","批量关闭":"power","批量启动":"all","关闭":"power","全部关闭":"power","撤销关闭":"undo","关闭中":"clock",
        "获取模型":"sync","获取中":"clock","添加供应商":"add",
        "查看原因":"clock","新建实例":"add","读取会话链接":"link","返回实例":"back","从 CC Switch 导入":"import",
        "全部启动":"all","刷新":"sync","复制":"copy","编辑":"edit","启动直连":"play",
@@ -152,6 +163,8 @@ class Button(tk.Button):
         self.kind=kind or ("primary" if primary else "normal")
         self.small=small
         self.hover=self.down=self.focused=False
+        self.depth=0.0
+        self.press_job=None
         self.base=parent["bg"]
         super().__init__(parent,text=text,command=action,cursor="hand2",bg=self.base,activebackground=self.base,
                          font=font(13,True),bd=0,highlightthickness=0,relief="flat",takefocus=True,
@@ -159,14 +172,31 @@ class Button(tk.Button):
         for ev,flag,on in (("Enter","hover",True),("Leave","hover",False),("ButtonPress-1","down",True),
                            ("ButtonRelease-1","down",False),("FocusIn","focused",True),("FocusOut","focused",False)):
             self.bind("<"+ev+">",lambda e,k=flag,v=on:self.mark(k,v))
-        self.bind("<Return>",lambda e:self.invoke())
+        self.bind("<Return>",lambda e:(self.invoke(),"break")[1])
+        self.bind("<Control-Return>",lambda e:None)
+        self.bind("<Destroy>",lambda e:self.after_cancel(self.press_job) if self.press_job else None)
         self.render()
 
     def mark(self,k,v):
         if getattr(self,k)==v:
             return
         setattr(self,k,v)
-        self.render()
+        if k=="down":
+            self.press_to(float(v))
+        else:
+            self.render()
+
+    def press_to(self,target):
+        if self.press_job:
+            self.after_cancel(self.press_job)
+        start=time.perf_counter()
+        origin=max(.8,self.depth) if target else self.depth
+        def frame():
+            age=(time.perf_counter()-start)*(2.1 if target else 1.3)
+            self.depth=origin+(target-origin)*spring(age) if MOTION else 0
+            self.render()
+            self.press_job=self.after(12,frame) if MOTION and age<.21 else None
+        frame()
 
     def set_action(self,text,disabled=False):
         state="disabled" if disabled else "normal"
@@ -179,27 +209,47 @@ class Button(tk.Button):
         key=ICONS.get(text)
         disabled=self["state"]=="disabled"
         fg,fill,border,hover,press={
-            "primary":("#ffffff","#465adb","#465adb","#424ac3","#33399e"),
+            "switch":("#201c23","#ffcd78","#e89f39","#ffe7a1","#e6aa5a"),
+            "primary":("#ffffff","#224f9f","#224f9f","#143e87","#132f67"),
             "normal":("#39425e",PAPER,"#dce1ed","#f5f6ff","#e6e9fc"),
             "quiet":("#52607b",self.base,self.base,"#edf0fa","#e4e7f7"),
-            "tint":("#484cc8","#eff0ff","#e7e9ff","#e1e3ff","#d5d9fc")
+            "tint":("#204787","#e6ecf7","#cbd6e8","#d5e2f7","#bfd1ee")
         }[self.kind]
-        if DARK and self.kind!="primary":
-            fg,fill,border,hover,press=INK,self.base,self.base,"#3c506d","#2d4164"
+        if DARK and self.kind not in ("primary","switch"):
+            base="#172d50" if self.base==CLEAR else self.base
+            fg,fill,border,hover,press=INK,base,("#516b8e" if self.kind=="normal" else base),"#3c506d","#2d4164"
+        elif self.base==CLEAR and self.kind=="quiet":
+            fill,border=PAPER,"#ccb894"
         if disabled:
-            fg,fill,border="#7e889d","#edf0f5","#edf0f5"
+            fg,fill,border=("#a7b3ca","#283957","#283957") if DARK else ("#68748b","#e7eaf0","#e7eaf0")
         elif self.hover:
             fill=press if self.down else hover
         elif DARK and self.kind=="tint":
             fill,border,fg="#283f67","#334e7c","#c2d9ff"
         if self.focused:
-            border="#737bff"
+            border="#d29541"
         h=32 if self.small else 36
         size=14 if self.small else 16
         w=round(label_width(font(13,True),text)/SCALE)+(26 if key else 0)+(20 if self.small else 26)
-        img=rounded(w,h,9,fill,border)
-        if key:
+        press=round(self.depth*4)*.5 if MOTION else 0
+        switch=self.kind=="switch"
+        if switch:
+            h,w=36,w+14
+        img=rounded(w-2*press,h-2*press,9,fill,border)
+        if switch and not disabled:
+            ww,hh=w-2*press,h-2*press
+            dark="#be8648" if self.down else "#e5b76e"
+            rim="#ffffff" if self.focused else "#bc8849"
+            img=f'''<defs><linearGradient id="amber" x1="0" y1="0" x2="0" y2="1">
+            <stop stop-color="#fff1c2"/><stop offset=".35" stop-color="{fill}"/>
+            <stop offset="1" stop-color="{dark}"/></linearGradient></defs>
+            <rect x=".5" y=".5" width="{ww-1}" height="{hh-2}" rx="11" fill="url(#amber)" stroke="{rim}"/>
+            <path d="M9 2H{ww-9}" stroke="#fff7d4" opacity=".65"/>'''
+            img+=glyph(key or "clock",9,9,16,"#503415")
+        elif key:
             img+=glyph(key,6 if self.small else 7,(h-size)/2,size,fg)
+        if press:
+            img=f'<g transform="translate({press} {press})">{img}</g>'
         # One native hit target: moving between the caption and icon must not
         # generate a leave on the button or require synthetic click forwarding.
         self.image=svg(w,h,img)

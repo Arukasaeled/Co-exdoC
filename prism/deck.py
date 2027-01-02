@@ -1,25 +1,30 @@
-"""The main screen is drawn as a single buffered Tk surface."""
+"""Search, filter and batch operations on a buffered Tk surface."""
 from functools import lru_cache
 from pathlib import Path
 import time
 import tkinter as tk
 
 from PIL import Image, ImageTk
-import controls as ui
-from controls import px, font
-import frost
+from prism import controls as ui
+from prism.controls import px, font
+from prism import frost
+from prism.frost import HEADER, ROWS, FOOT
+from prism.scene import spring
+from prism.scroll import RowGlide
 
 PREFERENCE=Path.home()/".codex-direct"/"appearance.txt"
-LIGHT=dict(ink="#122346",muted="#425b7d",accent="#354ccb",line="#d6e2f4",paper="#fbfcff",
-           tab="#cbdcf3",text="#243d65",hover="#e1ecff",on="#e1eaff",edge="#cdd9ef",
-           good="#046254",green="#d1f3ea",grey="#e6eef8",alert="#b23e27",field="#ffffff")
-DARK=dict(ink="#f0f6ff",muted="#a5bbd9",accent="#a4c5ff",line="#30425c",paper="#1c273b",
-          tab="#0d1c33",text="#e1ecff",hover="#314c70",on="#253f69",edge="#3c5579",
-          good="#6ce3c1",green="#153e41",grey="#273953",alert="#ffab96",field="#131e31")
+LIGHT=dict(ink="#112748",muted="#455468",accent="#81511f",line="#d5ccba",paper="#f9f2df",
+           tab="#d9d3c5",text="#1e3b63",hover="#fff7df",on="#f7e1b5",edge="#9b8763",
+           good="#09665a",grey="#e6e1d6",alert="#9b3325",field="#fffaf0",rim="#987033")
+DARK=dict(ink="#fff6dd",muted="#b8cbe1",accent="#ffda96",line="#2d4362",paper="#0c1b38",
+          tab="#07142d",text="#d5e6fa",hover="#344e73",on="#2d4463",edge="#597295",
+          good="#8eebd7",grey="#1e304c",alert="#ffae96",field="#081631",rim="#c29a5c")
+BAR=32
+SEARCH_HINT="搜索实例、模型或域名"
 
 
 def initial_theme():
-    return PREFERENCE.is_file() and PREFERENCE.read_text(encoding="utf-8").strip()=="dark"
+    return not PREFERENCE.is_file() or PREFERENCE.read_text(encoding="utf-8").strip()=="dark"
 
 
 @lru_cache(maxsize=34)
@@ -27,7 +32,34 @@ def switch_image(step):
     return ImageTk.PhotoImage(frost.porthole(ui.SCALE,step))
 
 
-class Deck(tk.Canvas):
+def cap(w,h,fill,rim,icon,depth=0):
+    """The foot stays in its socket while the key top moves."""
+    if fill=="none":
+        return ui.svg(w,h,icon)
+    top=h-3
+    return ui.svg(w,h,f'''
+        <rect x="0.5" y="3" width="{w-1}" height="{top-.5}" rx="8" fill="#030916" opacity=".65"/>
+        <g transform="translate(0 {depth})">
+        <rect x=".5" y=".5" width="{w-1}" height="{top}" rx="8" fill="{fill}" stroke="{rim}"/>
+        <path d="M8 2H{w-8}" stroke="#fff4d4" opacity=".42"/>
+        {icon}</g>''')
+
+
+def socket(c,index,active):
+    # A tiny compass and a copper lead replace the generic file glyph.
+    metal=c["good" if active else "rim"]
+    return ui.svg(52,38,f'''
+        <path d="M4 19H18" stroke="{metal}" stroke-width="1.4"/>
+        <circle cx="4" cy="19" r="3" fill="{c["tab"]}" stroke="{metal}"/>
+        <circle cx="34" cy="19" r="15.5" fill="{c["field"]}" stroke="{c["edge"]}"/>
+        <circle cx="34" cy="19" r="12.5" fill="none" stroke="{metal}" stroke-dasharray="1 3"/>
+        <g transform="rotate({index%8*11.25} 34 19)">
+        <path d="M34 7L37 16L46 19L37 22L34 31L31 22L22 19L31 16Z" fill="{metal}"/>
+        <path d="M34 7L37 16L34 19L46 19L37 22L34 19L34 31L31 22L34 19L22 19L31 16L34 19Z"
+              fill="{c["ink"]}" opacity=".66"/></g>''')
+
+
+class Deck(RowGlide,tk.Canvas):
     def __init__(self,win,logo,commands,dark):
         super().__init__(win,highlightthickness=0,bd=0,takefocus=True,bg=ui.BG)
         self.logo,self.commands=logo,commands
@@ -40,17 +72,22 @@ class Deck(tk.Canvas):
         self.melt=None
         self.pointer=None
         self.hot=self.down=self.key=None
+        self.rebound=self.rebound_job=None
         self.row_id=None
         self.reveal_id=None
         self.runtimes={}
         self.permissions={}
         self.actions={}
         self.nodes={}
+        self.buttons={}
         self.data=[]
         self.visible=[]
         self.message=""
         self.bad=False
         self.index=self.offset=0
+        self.row_shift=0
+        self.drawing_rows=False
+        self.hover_point=None
         self.layout_generation=0
         self.last_size=None
         self.layout_job=None
@@ -65,11 +102,15 @@ class Deck(tk.Canvas):
         self.query=tk.StringVar()
         self.search=tk.Entry(self,textvariable=self.query,relief="flat",highlightthickness=0,bd=0,
                              font=font(13),exportselection=False,takefocus=False)
-        self.query.trace_add('write',lambda *_:self.filter(True))
+        self.search_hint=tk.Label(self.search,text=SEARCH_HINT,font=font(12),bd=0,padx=0,pady=0,cursor="xterm")
+        self.search_hint.bind("<ButtonPress-1>",lambda _:self.search.focus_set())
+        ui.watch(self,self.query,lambda *_:self.filter(True))
         self.search.bind("<FocusOut>",lambda _:self.after_idle(self.hide_input))
+        self.search.bind("<FocusIn>",lambda _:self.render())
         self.search.bind("<Escape>",self.escape)
         self.search.bind("<Return>",lambda _:self.focus_set())
         self.bind("<Configure>",self.resize)
+        self.bind("<Unmap>",self.hide)
         self.bind("<Motion>",self.move)
         self.bind("<Leave>",self.leave)
         self.bind("<ButtonPress-1>",self.press)
@@ -89,6 +130,14 @@ class Deck(tk.Canvas):
         self.bind("<Next>",lambda _:self.scroll(self.capacity))
 
     def begin(self,w,h):
+        self.cancel_glide()
+        self.offset=round(self.offset)
+        self.delete("margins")
+        self.margins=[]
+        self.clip_source=None
+        if self.layout_job:
+            self.after_cancel(self.layout_job)
+            self.layout_job=None
         if self.wipe:
             self.settle()
         if self.motion:
@@ -111,6 +160,8 @@ class Deck(tk.Canvas):
                 self.images=layers
                 self.texture=ImageTk.PhotoImage(layers[1])
                 self.itemconfigure(self.surface,image=self.texture)
+                if self.offset%1:
+                    self.clip_rows()
             else:
                 self.sources[mode]=ImageTk.PhotoImage(layers[1])
         for mode in (self.dark,not self.dark):
@@ -134,15 +185,21 @@ class Deck(tk.Canvas):
     def node(self,kind,coords,**options):
         # Keep unchanged items alive. Tk otherwise repaints the entire frosted surface.
         key=(kind,coords)
+        if self.drawing_rows:
+            # Cache by position in the unscrolled row, independently of the
+            # fixed labels a moving item may cross behind the clipping strips.
+            key=("row",kind,tuple(v+self.row_shift if i%2 else v for i,v in enumerate(coords)))
         old=self.previous.pop(key,None)
         if old is None:
             draw={"image":self.create_image,"text":self.create_text,"line":self.create_line}[kind]
-            item=draw(*coords,tags="content",**options)
+            item=draw(*coords,tags=("content","rows") if self.drawing_rows else "content",**options)
         else:
             item,last=old
             if last!=options:
                 self.itemconfigure(item,**{k:v for k,v in options.items() if v!=last[k]})
         self.nodes[key]=(item,options)
+        if kind=="image":
+            self.image_options[item]=options
         return item
 
     def image(self,x,y,im,anchor="center"):
@@ -162,10 +219,9 @@ class Deck(tk.Canvas):
         c=self.c
         fg,fill,line={
             'quiet':('text','none','none'),
-            'exit':('alert','none','none'),
             'exit_all':('alert',c['paper'],c['edge']),
-            'solid':('#ffffff','#465adb','#465adb'),
-            'tint':('accent',c['on'],c['edge']),
+            'solid':('#312411','#f4ca83','#a17741'),
+            'tint':('accent',c['on'],c['rim']),
             'neutral':('ink',c['paper'],c['edge'])
         }[kind]
         if not enabled:
@@ -175,29 +231,49 @@ class Deck(tk.Canvas):
         symbol=ui.ICONS[title]
         glyph_color=c.get(fg,fg)
         icon_x=(w-21-ui.label_width(font(13,True),title)/ui.SCALE)/2
-        icon=ui.glyph(symbol,icon_x,(h-16)/2,16,glyph_color)
-        normal=ui.svg(w,h,ui.rounded(w,h,10,fill,line)+icon)
+        icon=ui.glyph(symbol,icon_x,(h-16)/2-1,16,glyph_color)
+        normal=cap(w,h,fill,line,icon)
         item=self.image(x+w/2,y,normal)
+        label=self.text(x+w/2+11,y-1,title,13,fg,True,"center")
+        if self.down or self.rebound:
+            # A scroll can reuse the pressed label for a different card.
+            self.coords(label,px(x+w/2+11),px(y-1))
         if enabled:
-            hover="#3147bf" if kind=="solid" else c["hover"]
-            if kind in ("exit","exit_all"):
+            hover="#ffdda3" if kind=="solid" else c["hover"]
+            if kind=="exit_all":
                 hover="#4c2b3b" if self.dark else "#ffe6e1"
-            self.buttons[key]=(item,normal,ui.svg(w,h,ui.rounded(w,h,10,hover,line)+icon),
-                               ui.svg(w,h,ui.rounded(w,h,10,hover,c["accent"])+icon))
-            if key==self.hot or key==self.down:
+            press="#dcad69" if kind=="solid" else c["field"]
+            self.buttons[key]=(item,label,normal,cap(w,h,hover,c["rim"],icon),
+                               cap(w,h,press,c["accent"],icon,2 if ui.MOTION else 0))
+            if key in (self.hot,self.down,self.rebound):
                 self.highlight(key)
-        self.text(x+w/2+11,y,title,13,fg,True,"center")
 
     def highlight(self,key):
         if key in self.buttons:
-            item,normal,hover,pressed=self.buttons[key]
-            im=pressed if key==self.down else hover if key==self.hot else normal
+            item,label,normal,hover,pressed=self.buttons[key]
+            held=key in (self.down,self.rebound)
+            im=pressed if held else hover if key==self.hot else normal
             self.itemconfigure(item,image=im)
             x,y,w,h,_=self.actions[key]
-            self.nodes["image",(px(x+w/2),px(y+h/2))][1]["image"]=im
+            self.image_options[item]["image"]=im
+            self.coords(label,px(x+w/2+11),px(y+h/2-1+(2 if held and ui.MOTION else 0)))
+
+    def lift_key(self,key=None):
+        if self.rebound_job:
+            self.after_cancel(self.rebound_job)
+            self.rebound_job=None
+        old,self.rebound=self.rebound,None
+        if old:
+            self.highlight(old)
+        # Even very quick taps get one visible downstroke. Never defer the command.
+        if ui.MOTION and key in self.buttons:
+            self.rebound=key
+            self.rebound_job=self.after(42,self.lift_key)
+        self.highlight(key)
 
     def filter(self,reset=False):
         if reset:
+            self.cancel_glide()
             self.offset=0
         word=self.query.get().strip().casefold()
         self.matched={}
@@ -223,18 +299,18 @@ class Deck(tk.Canvas):
 
     def notice(self,message,bad=False):
         self.message,self.bad=message,bad
-        if not self.last_size:
-            return
-        if self.wipe or bool(self.reveal_id)!=("reveal" in self.actions):
+        if self.last_size and bool(self.reveal_id)!=("reveal" in self.actions):
             self.render()
-            return
-        item,options=self.nodes["text",(px(55),px(self.h-26))]
-        options.update(text=ui.fit(self.footer(),font(12),px(self.w-405)),
-                       fill=self.c["alert" if bad else "muted"])
-        self.itemconfigure(item,text=options["text"],fill=options["fill"])
 
-    def footer(self):
-        return self.message or "凭据已加密   ·   ↑ ↓ 选行   Enter 启动或切回   Shift+F10 更多"
+    def place_search(self):
+        c=DARK if self.dark else LIGHT
+        self.search.configure(fg=c["ink"],bg=c["field"],insertbackground=c["accent"],selectbackground="#355482",selectforeground="white")
+        self.search.place(x=px(357),y=px(BAR),anchor="w",width=px(self.w-696))
+        if self.query.get():
+            self.search_hint.place_forget()
+        else:
+            self.search_hint.configure(fg=c["muted"],bg=c["field"])
+            self.search_hint.place(x=px(4),rely=.5,anchor="w")
 
     def render(self):
         if self.wipe:
@@ -243,108 +319,136 @@ class Deck(tk.Canvas):
         c=self.c=DARK if self.dark else LIGHT
         w,h=self.w,self.h
         self.previous,self.nodes=self.nodes,{}
+        self.image_options={}
         self.actions.clear()
         self.buttons={}
-        self.image(53,47,self.logo)
-        self.text(87,46,"Co-exdoC",25,"ink",True)
-        self.button("preview",w-606,46,110,"会话预览",self.commands["preview"])
-        self.button("import",w-491,46,166,"从 CC Switch 导入",self.commands["import"])
-        self.button("archive",w-322,46,80,"归档",lambda:self.commands["archives"]())
-        self.button("new",w-232,46,115,"新建实例",self.commands["new"],"solid",38)
-        self.text(w-62,91,"浅色 ↑" if self.dark else "深色 ↓",11,"muted",anchor="center")
-        self.target("theme",w-93,8,62,78,self.toggle)
-        self.shade=self.image(w-62,46,switch_image(round(32*self.progress)))
-        self.image(26,121,ui.svg(281,39,ui.rounded(281,39,12,c["tab"],c["edge"])),"w")
-        self.thumb=self.image(30,121,ui.svg(91,33,ui.rounded(91,33,10,c["field"],c["edge"])),"w")
-        self.coords(self.thumb,px(self.thumb_x),px(121))
+        self.target("theme",w-80,3,54,58,self.toggle)
+        self.shade=self.image(w-53,BAR,switch_image(round(32*self.progress)))
+        self.button("new",w-216,BAR,114,"新建实例",self.commands["new"],"solid",37)
+        self.text(w-229,BAR,f"{len(self.visible)} / {len(self.data)}",13,"ink",anchor="e",limit=74,face="Consolas")
+        self.image(26,BAR,ui.svg(281,39,ui.rounded(281,39,11,c["tab"],c["edge"])),"w")
+        self.thumb=self.image(30,BAR,cap(91,34,c["on"],c["rim"],""),"w")
+        self.coords(self.thumb,px(self.thumb_x),px(BAR))
         for i,(title,num) in enumerate(zip(("全部","运行中","未启动"),self.counts)):
-            self.text(75+91*i,121,f"{title}  {num}",13,"accent" if i==self.index else "muted",True,"center")
-            self.target("tab"+str(i),30+91*i,103,91,36,lambda i=i:self.choose(i))
+            self.text(75+91*i,BAR-1,f"{title}  {num}",13,"accent" if i==self.index else "muted",True,"center",limit=84)
+            self.target("tab"+str(i),30+91*i,BAR-18,91,36,lambda i=i:self.choose(i))
         focused=self.focus_get()==self.search
-        search_x=max(418,w-511)
-        search_width=w-269-search_x
-        self.image(search_x,121,ui.svg(search_width,37,ui.rounded(search_width,37,11,c["field"],c["accent" if focused else "edge"])
+        search_x=321
+        search_width=w-629
+        self.image(search_x,BAR,ui.svg(search_width,37,ui.rounded(search_width,37,9,c["field"],c["accent" if focused else "edge"])
                    +ui.glyph('search',12,10,17,c["muted"])),"w")
-        self.target("search",search_x,102,search_width,38,self.focus_search)
+        self.target("search",search_x,BAR-19,search_width,38,self.focus_search)
         if focused:
-            self.search.configure(fg=c['ink'],bg=c["field"],insertbackground=c['ink'],selectbackground="#445bd8",selectforeground="white")
-            self.search.place(x=px(search_x+36),y=px(121),anchor='w',width=px(max(60,self.w-269-max(418,self.w-511)-67)))
+            self.place_search()
         else:
-            self.text(search_x+36,121,self.query.get() or "搜索实例、模型或域名    Ctrl K",12,
+            self.text(search_x+36,BAR,self.query.get() or SEARCH_HINT+"    Ctrl+K",12,
                       "ink" if self.query.get() else "muted",limit=search_width-68)
         if self.query.get():
-            self.image(w-287,121,ui.icon("close",15,c["muted"]))
-            self.target("clear",w-302,104,32,34,lambda:self.query.set(""))
-        self.text(322,121,f"匹配 {len(self.visible)}/{len(self.data)}",12,"muted",limit=max(1,search_x-330))
-        self.button("all",w-258,121,111,"取消队列" if self.batch else "批量启动",self.commands["all"],
-                    "neutral",37,self.batch or self.available)
-        self.button("quit_all",w-137,121,111,self.exit_title,self.commands["quit_all"],
-                    "exit_all",37,self.exit_enabled)
+            self.image(w-326,BAR,ui.icon("close",15,c["muted"]))
+            self.target("clear",w-341,BAR-17,32,34,lambda:self.query.set(""))
         x3=w-308
         x2=x3-105
         x1=round(x2*.59)
-        for x,title in [(47,"实例名称"),(x1,"启动默认模型"),(x2+5,"运行状态"),(x3+12,"操作")]:
-            self.text(x,185,title,12,"muted",True)
-        room=round(h)-268
-        self.capacity=max(1,int(room//74))
-        unit=self.row_height=74
+        for x,title in [(48,"实例名称"),(x1,"启动默认模型"),(x2+5,"运行状态"),(x3+12,"操作")]:
+            self.text(x,(HEADER+ROWS)/2,title,12,"accent",True)
+        room=round(h)-ROWS-FOOT
+        self.capacity=max(1,room//46)
+        unit=self.row_height=min(72,room/self.capacity)
         self.maximum=max(0,len(self.visible)-self.capacity)
         self.offset=max(0,min(self.offset,self.maximum))
         if self.maximum:
             self.track=room
             self.grip=max(24,self.track*self.capacity/len(self.visible))
-            top=210+(self.track-self.grip)*self.offset/self.maximum
-            self.image(w-34,top,ui.svg(5,round(self.grip),ui.rounded(5,round(self.grip),2,c["muted"])),"n")
+            top=ROWS+(self.track-self.grip)*self.offset/self.maximum
+            self.image(w-34,top,ui.svg(5,round(self.grip),ui.rounded(5,round(self.grip),2,c["rim"])),"n")
             self.target("scroll",w-44,top,19,self.grip,None)
-        for j,(card,index,pid,stage) in enumerate(self.visible[self.offset:self.offset+self.capacity]):
-            y=208+unit*j
-            self.node('line',(px(43),px(y),px(w-43),px(y)),fill=c['line'])
+        first=int(self.offset)
+        fraction=self.offset-first
+        shift=px(fraction*unit)
+        if shift!=self.row_shift:
+            tk.Canvas.move(self,"rows",0,self.row_shift-shift)
+            self.row_shift=shift
+        self.drawing_rows=True
+        for j,(card,index,pid,stage) in enumerate(self.visible[first:first+self.capacity+bool(fraction)]):
+            y=ROWS+unit*j-shift/ui.SCALE
+            if j:
+                self.node('line',(px(85),px(y),px(w-47),px(y)),fill=c['line'])
             mid=y+unit/2
-            self.image(67,mid,ui.folder(int(card.root.name[-4:],16)))
-            self.text(102,mid-11,card.name,15,"ink",True,limit=x1-119)
-            self.text(102,mid+13,card.id[-6:]+" · "+card.host,12,"muted",limit=x1-119)
+            self.image(26,mid,socket(c,int(card.root.name[-4:],16),bool(pid)),"w")
+            self.text(88,mid-10,card.name,14,"ink",True,limit=x1-103)
+            self.text(88,mid+11,card.id[-6:]+" · "+card.host,12,"muted",limit=x1-103)
             info=self.runtimes.get(card.root)
             launched=info.model if info and info.model else "未核对" if pid else card.model
             secondary=f"下次 {card.model}" if pid and launched!=card.model else f"{card.count} 个模型"
             if card.id in self.matched:
                 secondary="匹配 "+self.matched[card.id]
-            self.text(x1,mid-11,launched or "配置异常",13,"ink",True,limit=x2-x1-10)
-            self.text(x1,mid+13,secondary if not card.error else "请检查配置",12,"muted",limit=x2-x1-10)
+            self.text(x1,mid-10,launched or "配置异常",13,"ink",True,limit=x2-x1-10)
+            self.text(x1,mid+11,secondary if not card.error else "请检查配置",12,"muted",limit=x2-x1-10)
             tone="good" if stage=="运行中" else "muted" if stage=="未启动" else "alert" if card.error else "accent"
-            base="green" if stage=="运行中" else "grey"
-            dot=("#26c89a" if self.dark else "#11a77b") if stage=="运行中" else c[tone]
+            dot=c[tone]
             cy=mid-10 if pid else mid
-            self.image(x2,cy,ui.svg(79,26,ui.rounded(79,26,13,c[base])+f'<circle cx="13" cy="13" r="3.2" fill="{dot}"/>'),"w")
-            self.text(x2+46,cy,stage,12,tone,True,"center")
+            self.image(x2+10,cy,ui.svg(18,18,f'''
+                 <circle cx="9" cy="9" r="8" fill="{dot}" opacity=".13"/>
+                 <circle cx="9" cy="9" r="4.5" fill="{dot if pid else c["field"]}" stroke="{dot}"/>
+                 <circle cx="8" cy="8" r="1.4" fill="{c["field"]}"/>'''))
+            self.text(x2+24,cy,stage,12,tone,True)
             if pid:
-                self.text(x2+4,mid+15,f"PID {pid}",12,"muted",face="Consolas")
+                self.text(x2+4,mid+11,f"PID {pid}",12,"muted",face="Consolas")
             if not card.error:
                 self.button("edit"+card.id,x3+78,mid,72,"编辑",lambda a=card:self.commands["edit"](a))
             self.button("more"+card.id,x3,mid,74,"更多",lambda a=card:self.commands["more"](a))
             title={"等待中":"等待中","准备中":"启动中","运行中":"切回窗口","待重启":"切回窗口","关闭中":"关闭中","不可用":"查看原因"}.get(stage,"切回窗口" if pid else "启动直连")
             self.button("launch"+card.id,w-151,mid,104,title,lambda a=card:self.commands["open"](a),"tint",36,card.error or self.permissions.get(card.id,(True,True))[0])
+        self.drawing_rows=False
         if not self.visible:
             msg="没有匹配的实例" if self.query.get() else "暂无符合条件的实例" if self.data else "新建实例或从 CC Switch 导入配置"
-            self.text(w/2,209+room/2-15,msg,14,"muted",anchor="center")
+            self.text(w/2,ROWS+room/2-(18 if not self.data else 0),msg,14,"muted",anchor="center")
             if not self.data:
-                self.button("check",w/2-57,209+room/2+25,114,"环境检查",lambda:self.commands["check"](),"tint")
-        self.image(38,h-26,ui.icon("lock",15,c["muted"]))
-        self.text(55,h-26,self.footer(),12,"alert" if self.bad else "muted",limit=w-405)
+                self.button("check",w/2-57,ROWS+room/2+22,114,"环境检查",lambda:self.commands["check"](),"tint")
+        if "back" in self.commands:
+            self.button("back",23,h-26,112,"返回工作台",self.commands["back"],"neutral")
+        self.text(152,h-26,"↑ ↓ 选行    Enter 启动或切回    Shift+F10 更多",12,"text",limit=w-565)
         if self.reveal_id:
-            self.button("reveal",w-335,h-26,120,"定位实例",self.reveal,"tint")
-        self.button("options",w-207,h-26,95,"选项",lambda:self.commands["options"]())
-        self.button("refresh",w-104,h-26,75,"刷新",self.commands['refresh'])
+            self.button("reveal",w-390,h-26,120,"定位实例",self.reveal,"tint")
+        self.button("all",w-258,h-26,111,"取消队列" if self.batch else "批量启动",self.commands["all"],
+                    "neutral",36,self.batch or self.available)
+        self.button("quit_all",w-137,h-26,111,self.exit_title,self.commands["quit_all"],
+                    "exit_all",36,self.exit_enabled)
         if self.previous:
             self.delete(*(item for item,_ in self.previous.values()))
             self.previous.clear()
         self.focus_ring(self.key)
+        if fraction:
+            self.clip_rows()
+        else:
+            self.itemconfigure("margins",state="hidden")
+
+    def clip_rows(self):
+        # Tk canvas has no item clip. Two strips of the existing background
+        # cover partial rows, underneath the fixed header and footer controls.
+        if self.clip_source is not self.images or not self.find_withtag("margins"):
+            self.delete("margins")
+            self.clip_source=self.images
+            self.margins=[]
+            w,h=self.last_size
+            for y,end in ((0,px(ROWS)),(h-px(FOOT),h)):
+                if self.images:
+                    strip=ImageTk.PhotoImage(self.images[1].crop((0,y,w,end)))
+                    self.margins.append(strip)
+                    self.create_image(0,y,image=strip,anchor="nw",tags="margins")
+                else:
+                    self.create_rectangle(0,y,w,end,outline="",fill=self["bg"],tags="margins")
+        self.itemconfigure("margins",state="normal")
+        self.tag_raise("rows",self.spot)
+        self.tag_raise("margins","rows")
 
     def locate(self,ident):
+        self.cancel_glide()
         for i,(card,*_) in enumerate(self.visible):
             if card.id==ident:
                 self.row_id=ident
                 self.reveal_id=None
-                self.offset=min(i,max(self.offset,i-self.capacity+1))
+                self.offset=min(i,max(round(self.offset),i-self.capacity+1))
                 self.render()
                 self.focus_set()
                 self.focus_ring(("launch" if "launch"+ident in self.actions else "more")+ident)
@@ -361,11 +465,12 @@ class Deck(tk.Canvas):
         self.settle()
         ids=[r[0].id for r in self.visible]
         if ids:
-            i=ids.index(self.row_id)+direction if self.row_id in ids else self.offset
+            i=ids.index(self.row_id)+direction if self.row_id in ids else round(self.offset)
             self.locate(ids[max(0,min(i,len(ids)-1))])
         return "break"
 
     def more(self,event):
+        self.cancel_glide()
         self.settle()
         if "more"+(self.row_id or "") not in self.actions:
             self.move_row(1)
@@ -378,16 +483,26 @@ class Deck(tk.Canvas):
         self.delete("ring")
         self.key=key if key in self.actions else None
         if self.key:
+            x,y,w,h,_=self.actions[key]
+            tags="ring"
             for prefix in ("more","edit","launch"):
                 if key.startswith(prefix):
+                    if not ROWS<=y+h/2<self.h-FOOT:
+                        self.key=None
+                        return
                     self.row_id=key[len(prefix):]
+                    tags=("rows","ring")
             if self.focus_get()!=self:
                 return
-            x,y,w,h,_=self.actions[key]
-            self.create_rectangle(px(x),px(y),px(x+w),px(y+h),outline=self.c["accent"],tags="ring")
+            # Open corners leave the bevel visible and locate the selected row.
+            for a,s in ((x,1),(x+w,-1)):
+                for b,t in ((y,1),(y+h,-1)):
+                    self.create_line(px(a+s*7),px(b),px(a),px(b),px(a),px(b+t*6),
+                                     width=px(2),fill=self.c["accent"],tags=tags)
 
     def tab(self,event):
         self.settle()
+        self.scroll(0)
         items=[key for key,(_,_,_,_,command) in self.actions.items() if command]
         direction=-1 if event.state&1 else 1
         self.focus_set()
@@ -396,20 +511,24 @@ class Deck(tk.Canvas):
         return "break"
 
     def enter(self,event):
+        self.cancel_glide()
         self.settle()
-        if self.key in self.actions:
+        if self.key in self.actions and self.actions[self.key][-1]:
+            self.lift_key(self.key)
             self.actions[self.key][-1]()
         return "break"
 
     def focus_search(self):
-        self.search.place(x=px(max(418,self.w-511)+36),y=px(121),anchor='w',width=px(max(60,self.w-269-max(418,self.w-511)-67)))
+        self.place_search()
         self.search.focus_set()
         self.search.selection_range(0,"end")
         self.render()
 
     def escape(self,event):
-        self.query.set("")
-        self.focus_set()
+        if self.query.get():
+            self.query.set("")
+        elif "back" in self.commands:
+            self.commands["back"]()
         return "break"
 
     def hide_input(self):
@@ -418,10 +537,24 @@ class Deck(tk.Canvas):
             self.render()
 
     def scroll(self,amount):
-        pos=min(self.maximum,max(0,self.offset+amount))
+        self.cancel_glide()
+        self.show_rows(round(self.offset+amount))
+
+    def show_rows(self,position):
+        pos=min(self.maximum,max(0,position))
+        if pos%1 and int(pos)==int(self.offset) and px((pos%1)*self.row_height)==self.row_shift:
+            return
         if pos!=self.offset:
             self.offset=pos
             self.render()
+            if self.hover_point and not self.scroll_drag:
+                self.update_hover(self.hover_point)
+
+    def glide(self,ticks):
+        if self.down or self.drag or self.scroll_drag:
+            return "break"
+        self.settle()
+        return self.wheel_rows(ticks,self.offset,self.maximum,2)
 
     def choose(self,i,animate=True):
         if self.index==i:
@@ -433,15 +566,17 @@ class Deck(tk.Canvas):
         self.filter(True)
         start=time.perf_counter()
         def run():
-            t=min(1,(time.perf_counter()-start)/.16) if ui.MOTION and animate else 1
+            age=time.perf_counter()-start if ui.MOTION and animate else 1
             dest=30+i*91
-            self.thumb_x=dest+(old-dest)*(1-t)**3
-            self.coords(self.thumb,px(self.thumb_x),px(121))
-            self.tab_job=self.after(14,run) if t<1 else None
+            self.thumb_x=old+(dest-old)*spring(age)
+            self.coords(self.thumb,px(self.thumb_x),px(BAR))
+            self.tab_job=self.after(14,run) if age<.21 else None
         run()
 
     def hit(self,e):
         for name,(x,y,w,h,_) in reversed(self.actions.items()):
+            if name.startswith(("edit","more","launch")) and not px(ROWS)<=e.y<self.last_size[1]-px(FOOT):
+                continue
             if px(x)<=e.x<px(x+w) and px(y)<=e.y<px(y+h):
                 return name
 
@@ -458,6 +593,16 @@ class Deck(tk.Canvas):
             return
         if self.wipe:
             return
+        self.hover_point=e
+        hit=self.update_hover(e)
+        if hit or px(HEADER)<=e.y<=px(self.h-FOOT) or not self.frost_on:
+            self.leave_spot()
+        elif ui.MOTION and self.switch_job is None:
+            self.pointer=(max(0,min(self.last_size[0],e.x)),max(0,min(self.last_size[1],e.y)))
+            if self.motion is None:
+                self.motion=self.after(14,self.thaw)
+
+    def update_hover(self,e):
         hit=self.hit(e)
         if hit!=self.hot:
             old=self.hot
@@ -465,24 +610,42 @@ class Deck(tk.Canvas):
             self.configure(cursor="sb_v_double_arrow" if hit in ("theme","scroll") else "xterm" if hit=="search" else "hand2" if hit else "")
             self.highlight(old)
             self.highlight(hit)
-        if hit or px(155)<=e.y<=px(self.h-48) or not self.frost_on:
-            self.leave_spot()
-        elif ui.MOTION and self.switch_job is None:
-            self.pointer=(max(0,min(self.last_size[0],e.x)),max(0,min(self.last_size[1],e.y)))
-            if self.motion is None:
-                self.motion=self.after(14,self.thaw)
+        return hit
 
     def leave_spot(self):
         self.pointer=None
+        if not ui.MOTION:
+            if self.motion:
+                self.after_cancel(self.motion)
+            self.motion=self.melt=None
+            self.itemconfigure(self.spot,state="hidden")
+            return
         if self.melt and not self.motion:
             self.motion=self.after(20,self.thaw)
 
     def leave(self,e):
+        self.hover_point=None
         self.leave_spot()
         if self.hot:
             old=self.hot
             self.hot=None
             self.highlight(old)
+
+    def hide(self,e):
+        self.cancel_glide()
+        self.settle()
+        self.scroll(0)
+        self.cancel_motion()
+        down=self.down
+        self.down=self.scroll_drag=None
+        self.highlight(down)
+        self.lift_key()
+        self.leave(e)
+        if self.tab_job:
+            self.after_cancel(self.tab_job)
+            self.tab_job=None
+            self.thumb_x=30+91*self.index
+            self.coords(self.thumb,px(self.thumb_x),px(BAR))
 
     def drag_frame(self):
         self.drag_job=None
@@ -490,8 +653,10 @@ class Deck(tk.Canvas):
             self.position(self.destination)
 
     def press(self,e):
+        self.cancel_glide()
         if self.hit(e)!="theme":
             self.settle()
+        self.lift_key()
         self.focus_set()
         self.focus_ring(None)
         self.down=self.hit(e)
@@ -518,10 +683,12 @@ class Deck(tk.Canvas):
             self.animate(target)
             return
         if down:
-            self.highlight(down)
             if down==self.hit(e) and self.actions[down][-1]:
+                self.lift_key(down)
                 self.focus_ring(down)
                 self.actions[down][-1]()
+            else:
+                self.highlight(down)
 
     def thaw(self):
         if not self.images:
@@ -584,6 +751,7 @@ class Deck(tk.Canvas):
         self.animate(not self.target_dark,animate)
 
     def start_wipe(self):
+        self.scroll(0)
         # Lay out the other theme once. While dragging, only the narrow strip
         # crossed by the shade and controls in that strip change.
         self.focus_set()
@@ -604,9 +772,9 @@ class Deck(tk.Canvas):
                 if item==self.shade:
                     continue
                 x,y,*_=self.coords(item)
-                if px(208)<y<px(self.h-55):
-                    step=px(self.row_height)
-                    y=px(208)+((y-px(208))//step+.5)*step
+                if px(ROWS)<y<px(self.h-FOOT):
+                    step=self.row_height*ui.SCALE
+                    y=px(ROWS)+((y-px(ROWS))//step+.5)*step
                 self.wipe.append((y,item,mode))
         self.itemconfigure("content",state="hidden")
         self.itemconfigure(self.shade,state="normal")

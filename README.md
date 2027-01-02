@@ -5,32 +5,46 @@
 <p align="center"><strong>在 Windows 上并排运行多个 Codex 桌面实例</strong></p>
 <p align="center">简体中文 · <a href="README.en.md">English</a> · <a href="使用说明.md">使用说明</a></p>
 
-<p align="center"><strong><a href="https://github.com/Arukasaeled/Co-exdoC/releases/latest/download/Co-exdoC-Windows-x64.exe">下载 Windows x64 免安装版（.exe）</a></strong> · <a href="https://github.com/Arukasaeled/Co-exdoC/releases/latest">版本说明</a></p>
+<p align="center"><strong><a href="https://github.com/Arukasaeled/Co-exdoC/releases/latest/download/Co-exdoC-Windows-x64.exe">下载已发布的 Windows x64 版（.exe）</a></strong> · <a href="https://github.com/Arukasaeled/Co-exdoC/releases/latest">版本说明</a></p>
 
 只需安装一份官方 Codex 桌面版。用 Co-exdoC 给每个窗口指定 API 地址、密钥和默认模型，分别保存会话。一个窗口可以继续写代码，另一个窗口用不同的供应商审查改动，无需反复切换全局配置。
 
-![Co-exdoC 实机运行画面，浅色主题下的实例列表和批量操作](docs/screenshots/review-list-light.png)
+## 项目地图
 
-*Windows 实机截图，使用虚构的实例、域名、模型和进程状态。*
+| 位置 | 用途 |
+| --- | --- |
+| `Co-exdoC.cmd`、`launcher.pyw` | Windows 启动入口。已装依赖时也可运行 `python -B launcher.pyw` |
+| `prism/` | Tk 工作台、模型库、搜索与肩键。`window.py` 处理单一分层窗口与输入，`scene.py` 计算槽位和动效，`scroll.py` 控制两份列表的惯性，`d3d.py` 加载外壳与电路着色器 |
+| `direct.py`、`codex.recipe.json`、`quit-instance.ps1` | 配置、加密、导入、启动配方和进程管理 |
+| `draft.py`、`operations.py`、`conversation.py` | 模型草稿、批量队列和本地会话预览 |
+| `assets/`、`docs/`、[使用说明](使用说明.md) | 图标、示例截图和操作指南 |
+| `tests/` | 在项目根目录执行 `python -m unittest discover -s tests -v` |
+| `build_windows.py`、`dist/windows/` | 安装构建依赖后运行 `python build_windows.py`，生成 `Co-exdoC-Windows-x64.exe` |
+
+下图展示当前源码的工作台。顶部下载链接指向已发布版本，界面可能不同。
+
+![Co-exdoC 光学 PCB 掌机工作台，带实例星盘、连接栅和模型排针](docs/screenshots/prism-light.png)
+
+*Windows 实机预览。鼠标离开后，蓝青色流光仍沿异形轮廓起伏，彩铅和油彩笔触在玻璃内屏下方流动。点击会带起局部涟漪。文字、输入框和透明缝隙的位置保持不变。实例、域名、模型和进程状态均为示例。*
 
 ## 从一个窗口开始
 
-1. **新建实例**，填写名称、HTTPS Base URL 和 API Key，点 **获取模型**。在左侧搜索、勾选模型，在右侧指定默认模型，再点 **创建实例**。
+1. 点机身下缘的 **+** 或直接在空白工作台填写名称、HTTPS Base URL 和 API Key，点 **获取模型**。在右侧模型库搜索、勾选模型，点星标指定默认模型，再点 **创建实例**。
 2. 点击 **启动直连**。首次运行可能需要完成桌面版的引导。原版主窗口可以保持关闭。
 3. 需要第二个工作区时，点 **更多 → 复制为新实例**。新实例沿用连接配置，使用空白会话库。换供应商时请填写新地址和密钥。
 4. 想让另一个实例了解之前的讨论，复制原会话的深度链接，在 **会话预览** 中预览并选取要带过去的文字。
 
 | 深色主题 | 新建实例 |
 | --- | --- |
-| [![深色主题实机截图](docs/screenshots/review-list-dark.png)](docs/screenshots/review-list-dark.png) | [![连接设置与启动路径预览](docs/screenshots/review-connection.png)](docs/screenshots/review-connection.png) |
+| [![深色主题实机截图](docs/screenshots/prism-dark.png)](docs/screenshots/prism-dark.png) | [![连接设置与启动路径预览](docs/screenshots/prism-create.png)](docs/screenshots/prism-create.png) |
 
 ## 按模型调参数
 
-点击左边的模型名称即可编辑。你可以给一个模型设 192k 上下文和高推理强度，让其他模型沿用实例的 128k 默认窗口。切换模型时会保留草稿。点「设为默认」选择启动模型，完成后一起保存。
+点击右侧模型库的模型名称即可编辑。你可以给一个模型设 192k 上下文和高推理强度，让其他模型沿用实例的 128k 默认窗口。切换模型时会保留草稿。点「设为默认」选择启动模型，完成后一起保存。
 
 | 模型参数 | 实例选项 |
 | --- | --- |
-| [![设置模型显示名、上下文、输入能力、Fast 和推理档位](docs/screenshots/review-model.png)](docs/screenshots/review-model.png) | [![设置自动压缩、联网搜索、回答详略、传输与重试](docs/screenshots/review-instance.png)](docs/screenshots/review-instance.png) |
+| [![设置模型显示名、上下文、输入能力、Fast 和推理档位](docs/screenshots/prism-model.png)](docs/screenshots/prism-model.png) | [![设置自动压缩、联网搜索、回答详略、传输与重试](docs/screenshots/prism-options.png)](docs/screenshots/prism-options.png) |
 
 模型设置优先于实例默认值。Fast 仅控制菜单入口，启用后可能产生额外费用。所有能力以供应商实际支持为准。详见[参数说明](使用说明.md#调整模型与实例参数)。
 
@@ -42,7 +56,7 @@
 
 ### 从源码运行（可选）
 
-需要 Windows、已安装的 Microsoft Store 版 Codex（包名 `OpenAI.Codex`），以及带 **Tk 9** 的 Python。界面使用 Tk 9 的 SVG 支持。本机验证环境为 Python 3.14.7 和 Tk 9.0.4。使用 PowerShell 运行以下命令，先确认第二行输出的 Tk 版本为 9.x。
+需要 Windows、已安装的 Microsoft Store 版 Codex（包名 `OpenAI.Codex`），以及带 **Tk 9** 的 Python。界面使用 Tk 9 的 SVG 支持和 Windows 自带的 Direct3D 11。硬件设备不可用时改用 WARP 软件渲染。本机验证环境为 Python 3.14.7 和 Tk 9.0.4。使用 PowerShell 运行以下命令，先确认第二行输出的 Tk 版本为 9.x。
 
 ```powershell
 git clone https://github.com/Arukasaeled/Co-exdoC.git
@@ -57,7 +71,7 @@ py -3.14 -m venv .venv
 
 ### 本地构建
 
-使用 Windows x64、Python 3.14.7 和 Tk 9，在虚拟环境内执行以下命令。生成的 EXE 位于 `dist/windows/`。构建会核对图标、启动配方、退出助手和许可文件。
+使用 Windows x64、Python 3.14.7 和 Tk 9，在虚拟环境内执行以下命令。生成的 EXE 位于 `dist/windows/`。构建时会预编译 Direct3D 11 着色器，并核对图标、轮廓纹理、启动配方、退出助手、着色器和许可文件。
 
 ```powershell
 python -m pip install -r requirements-build.txt
@@ -69,10 +83,11 @@ python build_windows.py
 
 | 操作 | 用法 |
 | --- | --- |
-| 搜索与筛选 | 按 `Ctrl+K` 搜索实例名、模型或域名，按运行状态筛选 |
+| 切换实例 | 在机身左侧星盘上滚动，或点击相邻槽位。焦点位于工作台空白处时，用方向键切换，按 `Enter` 启动或切窗 |
+| 搜索与筛选 | 按 `Ctrl+K` 搜索实例名、模型或域名，按运行状态筛选。两份列表都支持惯性滚动，反向滚动立即换向，点击即可停住。[查看实例管理页](docs/screenshots/prism-search.png) |
 | 新建与编辑 | `Ctrl+N` 新建，`Ctrl+Enter` 保存。运行中的实例完全退出并重新启动后会应用新配置 |
 | 批量管理 | 选择当前结果或所有实例，预告数量与隐藏范围。批量关闭可在 3 秒内跨页撤销 |
-| 切换主题 | 点击或拖动右上角舷窗，或按 `Ctrl+T`。下次启动沿用上次选择 |
+| 切换主题 | 点顶栏日月图标、按 `Ctrl+T` 或拖动搜索页的舷窗。下次启动沿用上次选择 |
 | 可选导入 | 只读导入 CC Switch 中兼容的 Codex 卡片，保留已有的本地编辑。日常运行无需打开 CC Switch |
 
 ## 连接与数据边界
