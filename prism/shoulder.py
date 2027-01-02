@@ -88,8 +88,11 @@ class Shoulder(Surface):
             self.record=record
         if not self.record:
             return
-        name,stage,self.pid=self.record
+        name,stage,self.pid,key_name=self.record
         caption=name if stage in ("草稿","只读") else "管理  /  "+stage if stage.endswith("项") else "多开管理器"
+        if key_name:
+            room=self.winfo_width()*.23-px(145)
+            caption=ui.fit(key_name,font(13),max(px(48),room))
         if self.appearance==(appearance,caption):
             return
         self.appearance=appearance,caption

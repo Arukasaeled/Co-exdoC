@@ -1827,7 +1827,8 @@ def sync_console(step=0):
         title,state,pid="实例管理",str(len(rows))+" 项",None
     shoulder.tools["all"].title="取消剩余启动队列" if queue else "批量启动"
     shoulder.tools["power"].title="撤销关闭  Ctrl+Shift+Z" if exit_timer else "批量关闭"
-    shoulder.draw((title,state,pid))
+    key_name=card.key_name if card and card.key_names and not (sheet or overview) else ""
+    shoulder.draw((title,state,pid,key_name))
     selected=sheet or workspace
     if hasattr(selected,"board") and not overview:
         if selected.loading:
@@ -2152,7 +2153,9 @@ def main():
     logo = load_logo()
     fit_window(win)
     pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="direct")
-    launch_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="start")
+    # A slow app-server readiness check for one key must not hold up another.
+    # Batch starts and quits still use their own sequential schedulers.
+    launch_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="start")
     monitor_pool=ThreadPoolExecutor(1,"process")
     network_pool=ThreadPoolExecutor(2,"models")
     preview_pool=ThreadPoolExecutor(1,"preview")

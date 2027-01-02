@@ -1,5 +1,6 @@
 """Multiple keys share one editor but never a launch identity or credentials."""
 import time
+from threading import Event
 from concurrent.futures import Future
 from unittest.mock import patch
 
@@ -50,6 +51,7 @@ class Keys(AppTest):
         selected=self.g["rows"][self.ident]
         self.assertEqual(selected.key_name,"Review")
         self.assertEqual(self.box.key_id,selected.key_id)
+        self.assertEqual(self.g["shoulder"].record[-1],"Review")
         self.assertEqual(len(self.g["rows"]),1)
         return selected
 
@@ -110,12 +112,17 @@ class Keys(AppTest):
         review=self.add_key()
         main=review.for_key("")
         live={}
+        both_started=Event()
         def observe(cards):
             return live.copy(),{c.id:c.revision for c in cards}
         def launch(entry,exe,activate):
             card=entry[0]
             self.assertFalse(activate)
             self.assertEqual(entry[3],"secondary-demo" if card.key_id else "example")
+            if card.key_id:
+                self.assertTrue(both_started.wait(2),"A sibling blocked the second key launch")
+            else:
+                both_started.set()
             live[card.root]=direct.Runtime(7811+len(live),12.,True,card.revision,card.model)
             direct.running.return_value={r:v.pid for r,v in live.items()}
         def quit_one(c,pid,started):
