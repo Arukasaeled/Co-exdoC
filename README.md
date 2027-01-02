@@ -1,38 +1,20 @@
-<p align="center"><img src="docs/logo.png" width="96" alt="Co-exdoC 镜像图标"></p>
+<p align="center"><a href="https://github.com/Arukasaeled/Co-exdoC/releases/download/v0.4.0/Co-exdoC-flow.mp4"><img src="docs/screenshots/prism-flow.webp" width="920" alt="Co-exdoC 工作台 6 秒预览，蓝青流光沿机身边缘起伏"></a></p>
 
 <h1 align="center">Co-exdoC</h1>
 
 <p align="center"><strong>在 Windows 上并排运行多个 Codex 桌面实例</strong></p>
-<p align="center">简体中文 · <a href="README.en.md">English</a> · <a href="使用说明.md">使用说明</a></p>
+<p align="center"><a href="https://github.com/Arukasaeled/Co-exdoC/releases/latest/download/Co-exdoC-Windows-x64.exe"><strong>下载 Windows x64 免安装版</strong></a> · <a href="https://github.com/Arukasaeled/Co-exdoC/releases/latest">版本说明</a> · <a href="https://github.com/Arukasaeled/Co-exdoC/releases/download/v0.4.0/Co-exdoC-flow.mp4">原版视频 · 6 秒</a> · <a href="使用说明.md">使用说明</a> · <a href="README.en.md">English</a></p>
 
-<p align="center"><strong><a href="https://github.com/Arukasaeled/Co-exdoC/releases/latest/download/Co-exdoC-Windows-x64.exe">下载已发布的 Windows x64 版（.exe）</a></strong> · <a href="https://github.com/Arukasaeled/Co-exdoC/releases/latest">版本说明</a></p>
-
-只需安装一份官方 Codex 桌面版。用 Co-exdoC 给每个窗口指定 API 地址、密钥和默认模型，分别保存会话。一个窗口可以继续写代码，另一个窗口用不同的供应商审查改动，无需反复切换全局配置。
-
-## 项目地图
-
-| 位置 | 用途 |
-| --- | --- |
-| `Co-exdoC.cmd`、`launcher.pyw` | Windows 启动入口。已装依赖时也可运行 `python -B launcher.pyw` |
-| `prism/` | Tk 工作台、模型库、搜索与肩键。`window.py` 处理单一分层窗口与输入，`scene.py` 计算槽位和动效，`scroll.py` 控制两份列表的惯性，`d3d.py` 加载外壳与电路着色器 |
-| `direct.py`、`codex.recipe.json`、`quit-instance.ps1` | 配置、加密、导入、启动配方和进程管理 |
-| `draft.py`、`operations.py`、`conversation.py` | 模型草稿、批量队列和本地会话预览 |
-| `assets/`、`docs/`、[使用说明](使用说明.md) | 图标、示例截图和操作指南 |
-| `tests/` | 在项目根目录执行 `python -m unittest discover -s tests -v` |
-| `build_windows.py`、`dist/windows/` | 安装构建依赖后运行 `python build_windows.py`，生成 `Co-exdoC-Windows-x64.exe` |
-
-下图展示当前源码的工作台。顶部下载链接指向已发布版本，界面可能不同。
-
-![Co-exdoC 光学 PCB 掌机工作台，带实例星盘、连接栅和模型排针](docs/screenshots/prism-light.png)
-
-*Windows 实机预览。鼠标离开后，蓝青色流光仍沿异形轮廓起伏，彩铅和油彩笔触在玻璃内屏下方流动。点击会带起局部涟漪。文字、输入框和透明缝隙的位置保持不变。实例、域名、模型和进程状态均为示例。*
+只需安装一份官方 Codex 桌面版。给每个实例配置自己的 API 地址、密钥和默认模型，分别保存会话。一个窗口写代码，另一个窗口用不同的模型审查改动，两个窗口可以同时工作。
 
 ## 从一个窗口开始
 
-1. 点机身下缘的 **+** 或直接在空白工作台填写名称、HTTPS Base URL 和 API Key，点 **获取模型**。在右侧模型库搜索、勾选模型，点星标指定默认模型，再点 **创建实例**。
+1. 点左侧星盘的 **新建实例** 或直接在空白工作台填写名称、HTTPS Base URL 和 API Key，点 **获取模型**。在右侧模型库搜索、勾选模型，点星标指定默认模型，再点 **创建实例**。
 2. 点击 **启动直连**。首次运行可能需要完成桌面版的引导。原版主窗口可以保持关闭。
 3. 需要第二个工作区时，点 **更多 → 复制为新实例**。新实例沿用连接配置，使用空白会话库。换供应商时请填写新地址和密钥。
 4. 想让另一个实例了解之前的讨论，复制原会话的深度链接，在 **会话预览** 中预览并选取要带过去的文字。
+
+*顶部动图使用示例数据。关闭 Windows「动画效果」后，应用会停用持续动画。也可以查看[浅色主题](docs/screenshots/prism-light.png)。*
 
 | 深色主题 | 新建实例 |
 | --- | --- |
@@ -103,6 +85,18 @@ python build_windows.py
 Co-exdoC 是独立的社区项目，与 OpenAI 无隶属关系。官方客户端更新可能改变启动参数、菜单和数据库格式。更新后请先检查实例和模型是否匹配。关闭功能调用客户端自己的退出菜单，遇到确认提示需要在相应窗口处理。
 
 更多操作见[详细使用说明](使用说明.md)。反馈问题时请附 Windows、Codex 和 Python 版本，隐藏 API 地址、密钥、自定义名称以及私人会话内容。
+
+## 项目地图
+
+| 位置 | 用途 |
+| --- | --- |
+| `Co-exdoC.cmd`、`launcher.pyw` | Windows 启动入口。已装依赖时也可运行 `python -B launcher.pyw` |
+| `prism/` | Tk 工作台、模型库、搜索与肩键。`window.py` 处理单一分层窗口与输入，`scene.py` 计算槽位和动效，`scroll.py` 控制两份列表的惯性，`d3d.py` 加载外壳与电路着色器 |
+| `direct.py`、`codex.recipe.json`、`quit-instance.ps1` | 配置、加密、导入、启动配方和进程管理 |
+| `draft.py`、`operations.py`、`conversation.py` | 模型草稿、批量队列和本地会话预览 |
+| `assets/`、`docs/`、[使用说明](使用说明.md) | 图标、示例截图和操作指南 |
+| `tests/` | 在项目根目录执行 `python -m unittest discover -s tests -v` |
+| `build_windows.py`、`dist/windows/` | 安装构建依赖后运行 `python build_windows.py`，生成 `Co-exdoC-Windows-x64.exe` |
 
 ## 致谢
 

@@ -1,17 +1,11 @@
-<p align="center"><img src="docs/logo.png" width="96" alt="Co-exdoC mirror icon"></p>
+<p align="center"><a href="https://github.com/Arukasaeled/Co-exdoC/releases/download/v0.4.0/Co-exdoC-flow.mp4"><img src="docs/screenshots/prism-flow.webp" width="920" alt="Six-second preview of the Co-exdoC desktop with blue highlights moving around the painted rim"></a></p>
 
 <h1 align="center">Co-exdoC</h1>
 
 <p align="center"><strong>Run independent Codex desktop profiles side by side on Windows.</strong></p>
-<p align="center"><a href="README.md">简体中文</a> · English</p>
+<p align="center"><a href="https://github.com/Arukasaeled/Co-exdoC/releases/latest/download/Co-exdoC-Windows-x64.exe"><strong>Download for Windows x64</strong></a> · <a href="https://github.com/Arukasaeled/Co-exdoC/releases/latest">Release notes</a> · <a href="https://github.com/Arukasaeled/Co-exdoC/releases/download/v0.4.0/Co-exdoC-flow.mp4">Original video · 6 seconds</a> · <a href="README.md">简体中文</a></p>
 
-<p align="center"><strong><a href="https://github.com/Arukasaeled/Co-exdoC/releases/latest/download/Co-exdoC-Windows-x64.exe">Download published Windows x64 release (.exe)</a></strong> · <a href="https://github.com/Arukasaeled/Co-exdoC/releases/latest">Release notes</a></p>
-
-Keep a coding session open with one provider while a second window reviews changes with another. Co-exdoC launches the installed Codex desktop app with a separate configuration, API key, model catalog and local conversation history for each profile.
-
-![Co-exdoC running on Windows in dark mode with an optical PCB dial, connection gate and model pins](docs/screenshots/prism-dark.png)
-
-*The preview shows the current Windows source build. Blue and cyan highlights follow the irregular rim while colored-pencil marks and oil paint flow beneath the glass. The animation continues when the pointer leaves. Clicks send ripples across the paint while text, controls and transparent gaps stay in place. Profile names, domains, models and runtime statuses are synthetic.*
+Use one installation of the Codex desktop app to run several profiles at once. Give each its own endpoint, API key, models and conversation history. Write code in one window while a second model reviews it in another. The preview uses sample data.
 
 ## Quick start
 
