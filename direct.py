@@ -9,9 +9,9 @@ import sqlite3
 import subprocess
 import time
 import tomllib
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, ExitStack
 import msvcrt
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache, cached_property
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -51,10 +51,42 @@ class Card:
     revision: int = 0
 
     model_ids: tuple = ()
+    # Only aliases and opaque IDs belong on cards. Secrets stay in the
+    # encrypted profile and the environment of the selected child process.
+    key_names: tuple = ()
+    key_id: str = ""
+    key_revisions: tuple = ()
+
+    @property
+    def key_name(self):
+        return dict(self.key_names)[self.key_id] if self.key_id else "主 Key"
+
+    @property
+    def display_name(self):
+        return f"{self.name} · {self.key_name}" if self.key_names else self.name
+
+    def for_key(self,key_id):
+        if key_id and key_id not in dict(self.key_names):
+            raise Problem("该 Key 已移除，请刷新后重新选择。")
+        return self if key_id==self.key_id else replace(self,key_id=key_id)
+
+    def targets(self):
+        yield self.for_key("")
+        for key_id,_ in self.key_names:
+            yield self.for_key(key_id)
+
+    @cached_property
+    def run_id(self):
+        # Preserve primary launch records and the original directory verbatim.
+        return self.id if not self.key_id else self.id+"::key:"+self.key_id
+
+    def needs_restart(self,revision):
+        return not dict(self.key_revisions).get(self.key_id,self.revision)<=revision<=self.revision
 
     @cached_property
     def root(self):
-        return ROOT / uuid.uuid5(uuid.NAMESPACE_URL, "cc-switch:codex:" + self.id).hex[:16]
+        namespace="co-exdoc:key:" if self.key_id else "cc-switch:codex:"
+        return ROOT / uuid.uuid5(uuid.NAMESPACE_URL, namespace+self.run_id).hex[:16]
 
 
 def app_path():
@@ -170,7 +202,7 @@ def fetch_models(url, key, headers):
         return prefix,names
 
 
-PROFILE_VERSION=1
+PROFILE_VERSION=2
 EFFORTS=("none","minimal","low","medium","high","xhigh","max","ultra","persistent")
 MODEL_FIELDS={"model","contextWindow","displayName","inputModalities","fast",
               "allowedEfforts","reasoningLevels","defaultEffort"}
@@ -217,14 +249,50 @@ def check_compact(models,cfg,base):
         raise Problem(f"自动压缩阈值应小于 {slug} 的上下文窗口（{limit:,}）。")
 
 
+def key_value(data,key_id):
+    if not key_id:
+        return data["key"]
+    for item in data.get("keys",[]):
+        if item["id"]==key_id:
+            return item["key"]
+    raise Problem("该 Key 已移除，请刷新后重新选择。")
+
+
+def validate_keys(data):
+    keys=data.get("keys",[])
+    if not isinstance(keys,list):
+        raise Problem("附加 Key 列表格式错误。")
+    names,ids,values={"主 key"},set(),{data["key"]}
+    for item in keys:
+        if not isinstance(item,dict) or not all(isinstance(item.get(k),str) for k in ("id","name","key")):
+            raise Problem("附加 Key 缺少标识、别名或密钥。")
+        ident,name,value=item["id"],item["name"],item["key"]
+        if not re.fullmatch("[0-9a-f]{32}",ident) or ident in ids:
+            raise Problem("附加 Key 标识无效或重复。")
+        if not 1<=len(name)<=24 or name!=name.strip() or not name.isprintable() or name.casefold() in names:
+            raise Problem("请填写 1 至 24 个字符的 Key 别名，不能重名。")
+        check_connection(data["url"],value,{})
+        if value in values:
+            raise Problem("该实例已保存相同的 API Key。")
+        ids.add(ident)
+        names.add(name.casefold())
+        values.add(value)
+    if names.intersection(v.casefold() for v in values):
+        raise Problem("请勿使用密钥作为别名。")
+    revisions=data.get("key_revisions",{})
+    if not isinstance(revisions,dict) or any(type(v) is not int or v<1 for v in revisions.values()):
+        raise Problem("Key 版本记录无效。")
+
+
 def validate(data):
     if not isinstance(data,dict) or any(not isinstance(data.get(k),str) for k in ("name","url","key","model")):
         raise Problem("实例缺少必要的文字字段。")
-    check_integer(data,"version",PROFILE_VERSION,PROFILE_VERSION)
+    check_integer(data,"version",1,PROFILE_VERSION)
     if (not isinstance(data.get("headers"),dict) or not all(isinstance(k,str) and isinstance(v,str)
             for k,v in data["headers"].items()) or type(data.get("websockets",False)) is not bool):
         raise Problem("请求头或传输设置格式错误。")
     host=check_connection(data["url"],data["key"],data["headers"])
+    validate_keys(data)
     if not data["name"].strip() or len(data["name"])>60:
         raise Problem("请输入 1 至 60 个字符的实例名。")
     cfg=data.get("settings",{})
@@ -253,7 +321,7 @@ def validate(data):
 
 
 def extensions(data):
-    return (set(data)-{"version","name","key","url","headers","model","models","settings","transport","websockets"}
+    return (set(data)-{"version","name","key","keys","key_revisions","url","headers","model","models","settings","transport","websockets"}
             or set(data.get("settings",{}))-set(TOP_SETTINGS)
             or set(data.get("transport",{}))-set(TRANSPORT)
             or any(set(row)-MODEL_FIELDS for row in data["models"]))
@@ -272,7 +340,9 @@ def connect():
 
 def encode(data):
     validate(data)
-    return win32crypt.CryptProtectData(json.dumps(dict(data,version=PROFILE_VERSION)).encode(), "Co-exdoC", None,None,None,1)
+    # Old clients must not carry extra credentials to an edited endpoint.
+    version=PROFILE_VERSION if data.get("keys") else 1
+    return win32crypt.CryptProtectData(json.dumps(dict(data,version=version)).encode(), "Co-exdoC", None,None,None,1)
 
 
 def decode(blob):
@@ -281,7 +351,7 @@ def decode(blob):
     except (pywintypes.error, ValueError, TypeError):
         raise Problem("该配置无法解密，请确认使用保存配置的 Windows 账户。") from None
     validate(data)
-    data.setdefault("version",PROFILE_VERSION)
+    data.setdefault("version",1)
     data.setdefault("settings",{})
     data.setdefault("transport",{})
     data.setdefault("websockets",False)
@@ -306,9 +376,39 @@ def stored_names(db):
     return names
 
 
+def updated_keys(data,old,revision):
+    """A sibling key change must not make a running window look outdated."""
+    def shared(record):
+        return {k:v for k,v in record.items() if k not in ("version","key","keys","key_revisions")}
+    def values(record):
+        return {"":record["key"],**{k["id"]:k["key"] for k in record.get("keys",[])}}
+    before,after=values(old),values(data)
+    if data["url"].rstrip("/")!=old["url"].rstrip("/") and set(before.values()) & set(after.values()):
+        raise Problem("更改接口后不能沿用原密钥。请先移除附加 Key，或复制为新实例并填写新密钥。")
+    if shared(data)==shared(old):
+        same={k:old.get("key_revisions",{}).get(k,revision) for k,v in after.items() if before.get(k)==v}
+        if same:
+            data["key_revisions"]=same
+    return before.keys()-after.keys()
+
+
 def save_profile(data, ident=None, revision=0):
-    blob = encode(data)
-    with closing(connect()) as db, db:
+    data=data.copy()
+    data.pop("key_revisions",None)
+    with ExitStack() as locks,closing(connect()) as db, db:
+        if ident is not None:
+            old,rev=profile(ident)
+            if rev!=revision:
+                raise Problem("配置已在其他窗口更新，请刷新后重新编辑。")
+            validate(data)
+            removed=updated_keys(data,old,revision)
+            if removed:
+                roots=[Card(ident,"",key_id=k).root for k in sorted(removed)]
+                for root in roots:
+                    locks.enter_context(launch_lock(root))
+                if set(roots).intersection(running()):
+                    raise Problem("请先完全退出该 Key 对应的窗口再移除。")
+        blob=encode(data)
         db.execute("BEGIN IMMEDIATE")
         owner=stored_names(db).get(data["name"].strip().casefold())
         if owner is not None and owner!=ident:
@@ -396,9 +496,13 @@ def import_cc(items):
 
 
 def archive(card,restore=False):
-    with launch_lock(card.root),closing(connect()) as db,db:
-        if not restore and card.root in running():
-            raise Problem("请先完全退出该实例再归档。")
+    with ExitStack() as locks,closing(connect()) as db,db:
+        if not restore:
+            roots=[c.root for c in card.targets()]
+            for root in roots:
+                locks.enter_context(launch_lock(root))
+            if set(roots).intersection(running()):
+                raise Problem("请先完全退出该实例的所有 Key 窗口再归档。")
         db.execute("BEGIN IMMEDIATE")
         if restore:
             db.execute("DELETE FROM archived WHERE id=?",(card.id,))
@@ -409,15 +513,19 @@ def archive(card,restore=False):
 
 
 def card_for(ident, data, revision):
-    return Card(ident,data["name"],data["model"],validate(data),len(data["models"]),revision=revision,model_ids=tuple(m["model"] for m in data["models"]))
+    return Card(ident,data["name"],data["model"],check_url(data["url"]),len(data["models"]),revision=revision,
+                model_ids=tuple(m["model"] for m in data["models"]),
+                key_names=tuple((k["id"],k["name"]) for k in data.get("keys",[])),
+                key_revisions=tuple(data.get("key_revisions",{}).items()))
 
 
-def read_cards(selected=None,*,archived=False):
+def read_cards(selected=None,*,archived=False,key_id=""):
     if selected is not None:
         data, rev = profile(selected)
         p = dict(base_url=data["url"], http_headers=data["headers"],supports_websockets=data["websockets"])
         p.update({k:v for k,v in data.get("transport",{}).items() if k in TRANSPORT})
-        return card_for(selected,data,rev), data["settings"], p, data["key"], data["models"]
+        card=card_for(selected,data,rev).for_key(key_id)
+        return card, data["settings"], p, key_value(data,key_id), data["models"]
     cards = []
     with closing(connect()) as db:
         for ident, blob, rev in db.execute("SELECT id,data,revision FROM profiles WHERE (id IN (SELECT id FROM archived))=? ORDER BY rowid",(archived,)):
@@ -552,7 +660,7 @@ def remember_launch(card,process):
     blob=win32crypt.CryptProtectData(card.model.encode(),"Co-exdoC",None,None,None,1)
     with closing(connect()) as db,db:
         db.execute("INSERT OR REPLACE INTO launches VALUES(?,?,?,?,?)",
-                   (card.id,process.pid,process.create_time(),card.revision,blob))
+                   (card.run_id,process.pid,process.create_time(),card.revision,blob))
 
 
 def has_backend(process):
@@ -570,7 +678,7 @@ def observe(cards):
     result={}
     with closing(connect()) as db:
         revisions=dict(db.execute("SELECT id,revision FROM profiles WHERE id NOT IN (SELECT id FROM archived)"))
-        for card in cards:
+        for card in (target for profile_card in cards for target in profile_card.targets()):
             pid=live.get(card.root)
             if not pid:
                 continue
@@ -581,7 +689,7 @@ def observe(cards):
             except psutil.NoSuchProcess:
                 continue
             row=db.execute("SELECT revision,model FROM launches WHERE id=? AND pid=? AND started=?",
-                           (card.id,pid,started)).fetchone()
+                           (card.run_id,pid,started)).fetchone()
             revision,model=None,""
             if row:
                 try:
@@ -747,7 +855,7 @@ def launch(entry, exe, *, activate=False):
     # Adapted from AI Multi-Instance's launch_profile.
     card=entry[0]
     with launch_lock(card.root):
-        current=read_cards(card.id)
+        current=read_cards(card.id,key_id=card.key_id)
         if current[0].revision!=card.revision:
             raise Problem("配置版本已变化，未启动旧版本。")
         args,env=prepare(current,exe,activate=activate)
@@ -790,7 +898,7 @@ def quit_instance(card, pid, started=None):
         hwnd = visible_window()
         if not hwnd and proc.is_running():
             # Electron must reopen its own hidden window to enable the File menu.
-            entry = read_cards(card.id)
+            entry = read_cards(card.id,key_id=card.key_id)
             if not proc.is_running():
                 return
             launch(entry, Path(proc.exe()), activate=True)

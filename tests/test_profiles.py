@@ -6,8 +6,10 @@ from contextlib import closing
 from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
+from types import SimpleNamespace
 
 import direct as core
+from operations import LaunchPlan, enabled
 
 
 def sample(name="Demo"):
@@ -54,6 +56,75 @@ class Profiles(TestCase):
         cards=core.read_cards()
         self.assertEqual(cards[0].count,2)
         self.assertTrue(cards[1].error)
+
+    def test_keys_keep_the_original_home_and_launch_independently(self):
+        ident=core.save_profile(sample())
+        first,=core.read_cards()
+        data,rev=core.profile(ident)
+        data["keys"]=[dict(id="b"*32,name="审阅",key="test-secondary-secret")]
+        core.save_profile(data,ident,rev)
+        card,=core.read_cards()
+        main,review=card.targets()
+        self.assertEqual(first.root,main.root)
+        self.assertFalse(main.needs_restart(1))
+        self.assertNotEqual(main.root,review.root)
+        self.assertNotIn("test-secondary-secret",repr(review))
+        self.assertNotIn(b"test-secondary-secret",core.STORE.read_bytes())
+        plan=LaunchPlan()
+        plan.start([main,review])
+        self.assertEqual(len(plan.waiting),2)
+        self.assertTrue(enabled(review,None,{main.run_id},set(),{},False,False)[0])
+        process=SimpleNamespace(pid=42,create_time=lambda:123.)
+        with patch.object(core,"templates",return_value={}),patch.object(core,"running",return_value={}), \
+                patch.object(core.subprocess,"Popen",return_value=process) as spawn, \
+                patch.object(core.psutil,"Process",return_value=process),patch.object(core,"has_backend",return_value=True):
+            for target,expected in ((main,"example"),(review,"test-secondary-secret")):
+                entry=core.read_cards(ident,key_id=target.key_id)
+                core.launch(entry,core.ROOT/"example.exe")
+                args=spawn.call_args.args[0]
+                env=spawn.call_args.kwargs["env"]
+                self.assertEqual(env["CODEX_DIRECT_KEY"],expected)
+                self.assertEqual(env["CODEX_HOME"],env["CODEX_SQLITE_HOME"])
+                self.assertEqual(Path(env["CODEX_HOME"]),target.root/"codex-home")
+                self.assertEqual(Path(env["CODEX_ELECTRON_USER_DATA_PATH"]),target.root/"electron")
+                self.assertIn("--user-data-dir="+str(target.root),args)
+                self.assertNotIn("test-secondary-secret",str(args))
+                self.assertNotIn("test-secondary-secret",(target.root/"codex-home"/"config.toml").read_text("utf8"))
+            with core.launch_lock(main.root),core.launch_lock(review.root):
+                core.running.return_value={main.root:42,review.root:42}
+                live,revisions=core.observe([card])
+                self.assertEqual(set(live),{main.root,review.root})
+                self.assertEqual([state.revision for state in live.values()],[2,2])
+                self.assertEqual(revisions,{ident:2})
+
+    def test_key_edits_removal_and_address_boundaries(self):
+        key=dict(id="a"*32,name="Review",key="fake-alternate")
+        ident=core.save_profile(dict(sample(),keys=[key]))
+        data,rev=core.profile(ident)
+        self.assertEqual(data["version"],2)
+        review=core.read_cards(ident,key_id=key["id"])[0]
+        for invalid in (dict(key,id="bad"),dict(key,key=data["key"]),dict(key,name="主 Key"),
+                        dict(key,name=key["key"]),dict(key,key="invalid key")):
+            with self.assertRaises(core.Problem):
+                core.save_profile(dict(data,keys=[invalid]),ident,rev)
+        with self.assertRaises(core.Problem):
+            core.save_profile(dict(data,url="https://another.example",key="new"),ident,rev)
+        core.save_profile(dict(data,keys=[dict(key,name="Other",key="rotated")]),ident,rev)
+        main,updated=core.read_cards()[0].targets()
+        self.assertFalse(main.needs_restart(rev))
+        self.assertTrue(updated.needs_restart(rev))
+        self.assertEqual(review.root,updated.root)
+        data,rev=core.profile(ident)
+        with patch.object(core,"running",return_value={review.root:48}) as live:
+            with self.assertRaises(core.Problem):
+                core.archive(main)
+            with self.assertRaises(core.Problem):
+                core.save_profile(dict(data,keys=[]),ident,rev)
+            live.return_value={}
+            core.save_profile(dict(data,keys=[]),ident,rev)
+        with self.assertRaises(core.Problem):
+            core.read_cards(ident,key_id=key["id"])
+        self.assertEqual(core.read_cards(ident)[0].root,main.root)
 
     def test_import_preview(self):
         existing=core.save_profile(sample())

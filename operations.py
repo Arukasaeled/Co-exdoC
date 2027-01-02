@@ -1,4 +1,4 @@
-"""One slot per profile, with a frozen revision and interruptible spacing."""
+"""One queue slot per profile and key, with a frozen revision and interruptible spacing."""
 from dataclasses import dataclass, field
 
 
@@ -17,7 +17,7 @@ class LaunchPlan:
             raise ValueError("已有启动队列")
         self.results.clear()
         self.failed.clear()
-        self.waiting.update((c.id,c) for c in cards)
+        self.waiting.update((c.run_id,c) for c in cards)
         self.paused=False
         self.due=self.remaining=0
 
@@ -31,9 +31,9 @@ class LaunchPlan:
         self.paused=False
 
     def record(self,card,outcome,error=False):
-        self.results[card.id]=(card.name,outcome)
+        self.results[card.run_id]=(card.display_name,outcome)
         if error:
-            self.failed[card.id]=card
+            self.failed[card.run_id]=card
 
     def cancel(self):
         for card in self.waiting.values():
@@ -45,5 +45,5 @@ class LaunchPlan:
 def enabled(card, pid, pending, closing, queued, counting, stale):
     if counting or stale:
         return False,False
-    free=card.id not in pending and card.id not in closing and card.id not in queued
+    free=card.run_id not in pending and card.run_id not in closing and card.run_id not in queued
     return free and not card.error and (not closing or bool(pid)), free and bool(pid) and not closing

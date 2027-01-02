@@ -64,7 +64,7 @@ class Preview:
 def locate(value,cancel):
     ident=thread_id(value)
     homes=[("原版 Codex",Path.home()/".codex")]
-    homes.extend((c.name,c.root/"codex-home") for c in read_cards())
+    homes.extend((c.display_name,c.root/"codex-home") for profile in read_cards() for c in profile.targets())
     checked=skipped=0
     for name,home in homes:
         if cancel.is_set():
