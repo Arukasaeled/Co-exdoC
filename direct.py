@@ -258,6 +258,31 @@ def key_value(data,key_id):
     raise Problem("该 Key 已移除，请刷新后重新选择。")
 
 
+def change_key(card,key_id,name,secret,*,remove=False):
+    """Modify one key without giving the management sheet any saved secrets."""
+    data,revision=profile(card.id)
+    if revision!=card.revision:
+        raise Problem("实例已在其他窗口更新，请返回工作台刷新。")
+    if key_id is None:
+        key_id=uuid.uuid4().hex
+        data.setdefault("keys",[]).append(dict(id=key_id,name=name,key=secret))
+    elif not key_id:
+        if remove:
+            raise Problem("主 Key 关联原有会话，只能更换密钥。")
+        data["key"]=secret or data["key"]
+    else:
+        item=next((k for k in data.get("keys",[]) if k["id"]==key_id),None)
+        if not item:
+            raise Problem("该 Key 已移除，请刷新后重新选择。")
+        if remove:
+            data["keys"].remove(item)
+            key_id=card.key_id if card.key_id!=key_id else ""
+        else:
+            item.update(name=name,key=secret or item["key"])
+    save_profile(data,card.id,revision)
+    return key_id
+
+
 def validate_keys(data):
     keys=data.get("keys",[])
     if not isinstance(keys,list):

@@ -76,6 +76,7 @@ class Deck(RowGlide,tk.Canvas):
         self.row_id=None
         self.reveal_id=None
         self.runtimes={}
+        self.key_counts={}
         self.permissions={}
         self.actions={}
         self.nodes={}
@@ -280,14 +281,16 @@ class Deck(RowGlide,tk.Canvas):
         results=[]
         for row in self.data:
             card=row[0]
-            if word and word not in " ".join([card.name,card.model,card.host,card.id]).casefold():
+            if word and word not in " ".join([card.name,card.model,card.host,card.id,*(name for _,name in card.key_names)]).casefold():
                 match=next((slug for slug in card.model_ids if word in slug.casefold()),None)
                 if not match:
                     continue
                 self.matched[card.id]=match
             results.append(row)
-        self.counts=(len(results),sum(bool(r[2]) for r in results),sum(r[3]=="未启动" for r in results))
-        self.visible=[r for r in results if self.index==0 or (bool(r[2]) if self.index==1 else r[3]=="未启动")]
+        def running(row):
+            return bool(row[2] or self.key_counts.get(row[0].id))
+        self.counts=(len(results),sum(running(r) for r in results),sum(r[3]=="未启动" and not running(r) for r in results))
+        self.visible=[r for r in results if self.index==0 or (running(r) if self.index==1 else r[3]=="未启动" and not running(r))]
         if self.last_size:
             self.render()
 
@@ -375,8 +378,9 @@ class Deck(RowGlide,tk.Canvas):
                 self.node('line',(px(85),px(y),px(w-47),px(y)),fill=c['line'])
             mid=y+unit/2
             self.image(26,mid,socket(c,int(card.root.name[-4:],16),bool(pid)),"w")
-            self.text(88,mid-10,card.name,14,"ink",True,limit=x1-103)
-            self.text(88,mid+11,card.id[-6:]+" · "+card.host,12,"muted",limit=x1-103)
+            self.text(88,mid-10,card.display_name,14,"ink",True,limit=x1-103)
+            lead=f"{self.key_counts.get(card.id,0)}/{1+len(card.key_names)} 运行" if card.key_names else card.id[-6:]
+            self.text(88,mid+11,lead+" · "+card.host,12,"muted",limit=x1-103)
             info=self.runtimes.get(card.root)
             launched=info.model if info and info.model else "未核对" if pid else card.model
             secondary=f"下次 {card.model}" if pid and launched!=card.model else f"{card.count} 个模型"

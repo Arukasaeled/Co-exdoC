@@ -11,6 +11,7 @@ import direct as core
 from operations import LaunchPlan, enabled
 from prism.parameters import Parameters, InvalidField
 from prism import studio, board
+from prism.keys import KeyPanel
 from draft import Selection
 from prism import frost
 from prism.window import Shell, fit_window, minimum
@@ -102,22 +103,29 @@ def friendly(e):
         return f"{target}（{tag}）{e.strerror or type(e).__name__}"
     return "无法读取本地配置或实例数据，请检查格式和目录。"
 
+def run_state(card):
+    pid=active.get(card.root)
+    info=runtimes.get(card.root)
+    ident=card.run_id
+    stage=("关闭中" if ident in closing else "准备中" if ident in pending else "等待中" if ident in queue else
+           "不可用" if card.error else "未核对" if scan_stale else "未启动" if not pid else
+           "未核对" if not info or info.revision is None else "待重启" if card.needs_restart(info.revision) else
+           "运行中" if info.backend else "待确认")
+    return pid,stage
+
+
 def update_rows():
     data=[]
     for index,card in enumerate(rows.values()):
-        pid=active.get(card.root)
-        info=runtimes.get(card.root)
-        stage=("关闭中" if card.id in closing else "准备中" if card.id in pending else "等待中" if card.id in queue else
-               "不可用" if card.error else "未核对" if scan_stale else "未启动" if not pid else
-               "未核对" if not info or info.revision is None else "待重启" if card.revision!=info.revision else
-               "运行中" if info.backend else "待确认")
-
-        data.append((card,index,pid,stage))
+        data.append((card,index,*run_state(card)))
     exit_title="撤销关闭" if exit_timer else "关闭中" if closing else "全部关闭"
     home.runtimes=runtimes
     home.permissions={card.id:permit(card) for card in rows.values()}
+    home.key_counts={c.id:sum(t.root in active for t in c.targets()) for c in rows.values() if c.key_names}
     home.update_data(data,bool(queue) and not (exit_timer or closing),not (pending or scan_stale or closing or exit_timer) and any(row[-1]=="未启动" for row in data),
-                     exit_title,not scan_stale and not pending and not closing and (bool(exit_timer) or any(row[2] for row in data)))
+                     exit_title,not scan_stale and not pending and not closing and (bool(exit_timer) or any(row[2] for row in data) or any(home.key_counts.values())))
+    if isinstance(inspector,KeyPanel):
+        inspector.refresh()
 
     sync_console()
 
@@ -151,15 +159,20 @@ def scan(force=False):
     scan_job=monitor_pool.submit(core.observe,list(rows.values()))
     receive(scan_job,apply,failed)
 
-def refresh(manual=False,focus=None,done=None):
+def refresh(manual=False,focus=None,done=None,key_id=None):
     global reload_id
     reload_id+=1
     version=reload_id
     def apply(cards):
         if reload_id!=version:
             return
+        selected={card.id:card.key_id for card in rows.values() if card.key_id}
+        if focus and key_id is not None:
+            selected[focus]=key_id
         rows.clear()
-        rows.update((card.id,card) for card in cards)
+        for card in cards:
+            key=selected.get(card.id)
+            rows[card.id]=card.for_key(key) if key and key in dict(card.key_names) else card
         update_rows()
         show_profile(focus,manual)
         if done:
@@ -278,7 +291,8 @@ def archive_card(card,restore=False):
     if not restore:
         if card.id==current_id and not leave_workbench(lambda:archive_card(rows[card.id])):
             return
-        if card.id in pending or card.id in closing or card.id in queue or active.get(card.root):
+        if any(t.run_id in pending or t.run_id in closing or t.run_id in queue or active.get(t.root)
+               for t in card.targets()):
             status("请等待操作完成并退出实例后再归档。",True)
             return
         if not messagebox.askokcancel("归档实例",f"将隐藏 {card.name}，保留配置、目录和会话。可从首页「归档」恢复。",parent=win):
@@ -326,26 +340,79 @@ def row_menu(card):
     can_open,can_quit=permit(card)
     menu=tk.Menu(win,tearoff=False)
     def show():
-        summary=f"{card.name}\n{card.host}\n实例 ID  {card.id}\n已保存 v{card.revision} · {card.model}"
+        summary=f"{card.display_name}\n{card.host}\n实例 ID  {card.id}\n已保存 v{card.revision} · {card.model}"
         if pid:
             summary+=f"\nPID {pid} · 启动时 "+(f"v{info.revision} · {info.model}" if info and info.revision else "版本未核对")
         if card.error:
             summary+="\n"+card.error
         messagebox.showinfo("实例详情",summary,parent=win)
-    menu.add_command(label="实例详情 · "+card.name,command=show)
+    menu.add_command(label="实例详情 · "+card.display_name,command=show)
     if not card.error:
         menu.add_command(label=("切回窗口" if pid else "启动直连") if can_open else "暂不可操作 · 请等待或刷新",
                          state="normal" if can_open else "disabled",command=lambda:launch_selected(card))
         menu.add_command(label="编辑实例",command=lambda:select_card(card.id))
+        menu.add_command(label=f"多 Key 管理 · {1+len(card.key_names)} 个",command=lambda:manage_keys(card))
         menu.add_command(label="复制为新实例",command=lambda:edit_profile(card,True))
     menu.add_separator()
     if pid:
-        menu.add_command(label="关闭实例" if can_quit else "关闭不可用 · 请等待操作完成或刷新",
+        menu.add_command(label=("关闭 "+card.key_name+" 窗口" if card.key_names else "关闭实例") if can_quit else "关闭不可用 · 请等待操作完成或刷新",
                          command=lambda:close_one(card,pid),state="normal" if can_quit else "disabled")
     else:
         menu.add_command(label="归档实例" if can_open or card.error else "归档不可用 · 请等待操作完成或刷新",
                          command=lambda:archive_card(card),state="normal" if can_open or card.error else "disabled")
     popup(menu,"more"+card.id)
+
+
+def manage_keys(card):
+    global inspector
+    if inspector or sheet or not card or card.error or card.id not in rows:
+        return
+    if not leave_workbench(lambda:manage_keys(rows.get(card.id))):
+        return
+    card=rows[card.id]
+    previous=win.focus_get()
+    def back():
+        global inspector
+        panel.grab_release()
+        inspector=None
+        panel.secret.set("")
+        panel.destroy()
+        (previous if previous and previous.winfo_exists() and previous.winfo_viewable() else win).focus_set()
+        sync_console()
+        shell.redraw()
+    def choose(target,action):
+        latest=rows.get(card.id)
+        if not latest or latest.revision!=card.revision:
+            panel.report("配置已变化，请返回并刷新后再操作。",True)
+            return
+        pid=active.get(target.root)
+        back()
+        if action=="close":
+            close_one(target,pid)
+            return
+        rows[card.id]=target
+        update_rows()
+        hide_overview()
+        show_profile(card.id)
+        if action=="start":
+            launch_selected(target)
+        else:
+            status("已选用 "+target.display_name+"，后续获取模型和启动使用此 Key。")
+    def write(key_id,name,secret,remove):
+        def failed(error):
+            panel.saving=False
+            panel.actions()
+            panel.report(friendly(error),True)
+        def saved(selected):
+            back()
+            hide_overview()
+            refresh(focus=card.id,key_id=selected)
+            status("已移除 Key，本机会话目录已保留。" if remove else
+                   "已保存并选用 "+name+"。更换密钥后，重启对应窗口即可生效。")
+        receive(pool.submit(core.change_key,card,key_id,name,secret,remove=remove),saved,failed,panel,5)
+    panel=inspector=KeyPanel(stage,card,palette,run_state,permit,choose,write,back)
+    shell.redraw()
+    show_notice()
 
 
 def keyboard_list():
@@ -362,7 +429,7 @@ def keyboard_list():
             if current_id!=card.id:
                 return
         row_menu(rows[card.id])
-    lines=[f"{c.name} · {c.host} · {c.model} · {stage} · {c.id}" for c,_,_,stage in current]
+    lines=[f"{c.display_name} · {c.host} · {c.model} · {stage} · {c.id}" for c,_,_,stage in current]
     list_dialog("当前结果 · 选择实例后打开操作菜单",lines or ["没有匹配的实例"],"实例操作" if lines else None,choose)
 
 
@@ -506,6 +573,7 @@ def build_editor(embedded=False):
     box,panel=board.mount(tk.Frame(stage,bg=paper))
     box.active=False
     box.profile_id=box.revision=None
+    box.key_id=""
     def current():
         return box.active and (embedded or sheet is box)
     box.colors=palette
@@ -596,6 +664,7 @@ def build_editor(embedded=False):
     name=field("name","实例名称")
     field("url","接口地址  /  Base URL")
     key_field=field("key","API Key",secret=True)
+    box.key_button=button(box,"多 Key",lambda:manage_keys(card),kind="tint",small=True)
     field("header","额外请求头  /  JSON · 可选",secret=True)
     model=field("model","默认模型",choices=[])
     extra=field("extra","其他模型  /  逗号分隔")
@@ -618,9 +687,11 @@ def build_editor(embedded=False):
                     marker.place_forget()
                 continue
             if k=="key":
-                text="已加密 · 留空沿用" if same else "请输入 API Key"
+                text=("已加密 · 留空沿用" if not editing or not card.key_names else card.key_name+" · 留空沿用") if same else "请输入 API Key"
                 if widget.winfo_width()<px(130):
                     text="留空沿用" if same else "API Key"
+                elif widget.winfo_width()>1:
+                    text=ui.fit(text,font(12),widget.winfo_width()-px(20))
             else:
                 text=f"沿用 {len(headers)} 个请求头" if same and headers else "可选 · JSON 对象"
             if marker["text"]!=text:
@@ -806,12 +877,17 @@ def build_editor(embedded=False):
         if remote:
             use_models(list(models),False)
             connection_tip.set("连接信息已更改，请重新获取或手动填写模型。")
+    def credentials_for(data):
+        source=old
+        if box.key_id:
+            source=dict(old,key=core.key_value(old,box.key_id))
+        return core.connection_fields(data,source)
     def fetch_list():
         nonlocal request_id
         if not box.ready or not current():
             return
         try:
-            credentials=core.connection_fields({k:v.get().strip() for k,v in values.items()},old)
+            credentials=credentials_for({k:v.get().strip() for k,v in values.items()})
         except json.JSONDecodeError:
             feedback("额外请求头需要 JSON 对象。")
             return
@@ -864,7 +940,7 @@ def build_editor(embedded=False):
             return
         try:
             try:
-                url,key,header=core.connection_fields(data,old)
+                url,key,header=credentials_for(data)
             except (core.Problem,json.JSONDecodeError) as exc:
                 box.board.close()
                 field_key="header" if isinstance(exc,json.JSONDecodeError) or "请求头" in str(exc) else "key" if "Key" in str(exc) else "url"
@@ -873,6 +949,8 @@ def build_editor(embedded=False):
                 box.after_idle(tuning.focus_field,fields[field_key])
                 raise
             changed=old.get("url","").rstrip("/")!=url
+            if changed and old.get("keys"):
+                raise core.Problem("更换接口前请移除附加 Key，或复制为新实例并填写新密钥。")
             ids=selected_ids()
             if not ids or not data["model"]:
                 tuning.book.select(0)
@@ -881,6 +959,9 @@ def build_editor(embedded=False):
             extensions={k:v for k,v in old.get("transport",{}).items() if k not in core.TRANSPORT}
             record=dict(old,name=data["name"],url=url,key=key,headers=header,model=data["model"],
                         models=selected,settings=cfg,transport={**extensions,**transport},websockets=websockets)
+            if box.key_id:
+                record["key"]=old["key"]
+                record["keys"]=[dict(item,key=key) if item["id"]==box.key_id else item for item in old["keys"]]
             core.validate(record)
             if editing and changed and not messagebox.askokcancel("更改接口",
                 "此实例保留原会话。继续旧对话时，新供应商可能收到历史内容。如需隔离，请取消并复制实例。",parent=box):
@@ -925,7 +1006,7 @@ def build_editor(embedded=False):
                 shutdown()
                 return
             refresh(focus=ident,done=after_save)
-            status(("已保存。请先保存工作，再关闭并重新启动此实例。" if card.root in active else "已保存，下次启动时应用。") if editing else "已创建独立实例。点击「启动直连」即可打开。")
+            status(("已保存。请重启受影响的窗口以应用配置。" if any(t.root in active for t in card.targets()) else "已保存，下次启动时应用。") if editing else "已创建独立实例。点击「启动直连」即可打开。")
         receive(job,saved,failed,box)
     submit=button(actions,"保存配置",save,True,small=True)
     box.submit=submit
@@ -1036,11 +1117,17 @@ def build_editor(embedded=False):
         selection.focused=""
         feedback("")
         card,old,rev=selected,data,revision
+        if duplicate:
+            old=dict(data,key=core.key_value(data,card.key_id))
+            old.pop("keys",None)
+            old.pop("key_revisions",None)
         box.profile_id=card.id if card else None
         box.revision=rev
         editing=bool(card and not duplicate)
+        box.key_id=card.key_id if editing else ""
+        box.board.keys_visible(editing,card.key_name if editing and card.key_names else "")
         tip=("完整退出此实例并重新启动后应用更改。" if editing else
-             "沿用接口和凭据，使用独立的空白会话库。" if duplicate else "本机模板仅供参考。可手填模型 ID 或向供应商获取。")
+             "只沿用当前选中 Key，使用独立的空白会话库。" if duplicate else "本机模板仅供参考。可手填模型 ID 或向供应商获取。")
         if old and core.extensions(old):
             tip="含未识别的扩展项，保存时保留，启动时仅使用支持的字段。"
         if connection_tip.get()!=tip:
@@ -1191,7 +1278,7 @@ def view_link():
     address.focus_set()
 
 def start_card(card,source):
-    entry=core.read_cards(card.id)
+    entry=core.read_cards(card.id,key_id=card.key_id)
     if entry[0] != card:
         raise core.Problem("本地配置已更改，请刷新后再启动。")
     pid = core.running().get(card.root)
@@ -1259,7 +1346,7 @@ def summary():
         first=next(iter(queue.values()))
         seconds=max(0,int(plan.due-time.monotonic()+.99))
         reason="已暂停" if plan.paused else ("上一个实例正在启动" if plan.in_flight else f"错峰启动 · {seconds} 秒")
-        text=f"{reason}   剩余 {len(queue)}   下一项 {ui.fit(first.name,font(12,True),px(150))}"
+        text=f"{reason}   剩余 {len(queue)}   下一项 {ui.fit(first.display_name,font(12,True),px(150))}"
         acts=[("继续" if plan.paused else "暂停",pause_queue),("跳过",skip_next),("取消队列",cancel_queue)]
     elif plan.in_flight:
         text="正在检查启动进程…"
@@ -1284,13 +1371,13 @@ def open_one(card,batch=False):
         status("该实例暂时不可操作，请等待当前批次完成或刷新状态。",True)
         return
     if batch:
-        plan.in_flight=card.id
-    pending.add(card.id)
+        plan.in_flight=card.run_id
+    pending.add(card.run_id)
     switching=bool(active.get(card.root))
-    status(("正在定位 " if switching else "正在启动 ")+card.name)
+    status(("正在定位 " if switching else "正在启动 ")+card.display_name)
     update_rows()
     def finish(message,failed=False):
-        pending.discard(card.id)
+        pending.discard(card.run_id)
         scan(True)
         if batch:
             plan.in_flight=""
@@ -1298,7 +1385,7 @@ def open_one(card,batch=False):
             plan.due=time.monotonic()+3
             plan.remaining=3
             schedule()
-        status(card.name+" · "+message,failed)
+        status(card.display_name+" · "+message,failed)
         update_rows()
     receive(launch_pool.submit(start_card,card,model_source()),
             lambda result:finish(result or "已检测到后台"),lambda exc:finish(friendly(exc),True))
@@ -1354,7 +1441,12 @@ def next_one():
         return
     ident=next(iter(queue))
     planned=queue[ident]
-    card=rows.get(ident)
+    card=rows.get(planned.id)
+    if card:
+        try:
+            card=card.for_key(planned.key_id)
+        except core.Problem:
+            card=None
     if not card or card.error or card.root in active or scan_stale:
         plan.record(planned,"状态不可用或已经运行，未启动",not card or bool(card.error) or scan_stale)
         queue.pop(ident)
@@ -1362,7 +1454,7 @@ def next_one():
         update_rows()
         return
     if card.revision!=planned.revision:
-        if not messagebox.askyesno("排队配置已更新",f"{card.name} 已由 v{planned.revision} 更新为 v{card.revision}。\n使用新版本启动？选择“否”跳过此项。",parent=win):
+        if not messagebox.askyesno("排队配置已更新",f"{card.display_name} 已由 v{planned.revision} 更新为 v{card.revision}。\n使用新版本启动？选择“否”跳过此项。",parent=win):
             skip_next()
             return
     queue.pop(ident)
@@ -1372,7 +1464,8 @@ def next_one():
 def retry_failed():
     if queue or plan.in_flight or pending or closing or exit_timer:
         return
-    retry=[c for c in plan.failed.values() if c.id in rows and not active.get(c.root)]
+    retry=[c for c in plan.failed.values() if c.id in rows and not active.get(c.root)
+           and (not c.key_id or c.key_id in dict(rows[c.id].key_names))]
     if retry:
         plan.start(retry)
         update_rows()
@@ -1389,15 +1482,19 @@ def scope_menu(quit_mode=False):
     if closing or pending or scan_stale:
         status("请等待进程操作完成或刷新状态。",True)
         return
-    options=[c for c in rows.values() if permit(c)[int(quit_mode)] and bool(active.get(c.root))==quit_mode]
+    # Starting a batch uses one explicit choice per profile. Closing a batch
+    # covers all its live windows, including siblings outside the current view.
+    targets=(t for card in rows.values() for t in card.targets()) if quit_mode else rows.values()
+    options=[c for c in targets if permit(c)[int(quit_mode)] and bool(active.get(c.root))==quit_mode]
     matching={c.id for c,*_ in home.visible}
     subset=[c for c in options if c.id in matching]
     action="关闭" if quit_mode else "启动"
     menu=tk.Menu(win,tearoff=False)
+    scope=(" · 所有运行窗口" if quit_mode else " · 各实例选中 Key") if any(c.key_names for c in rows.values()) else ""
     for title,targets in [("当前结果",subset),("全部实例",options)]:
         hidden=sum(c.id not in matching for c in targets)
         batch=[(c,active.get(c.root),getattr(runtimes.get(c.root),'started',None)) for c in targets]
-        menu.add_command(label=f"{action}{title} · {len(targets)} 个（隐藏 {hidden}）",
+        menu.add_command(label=f"{action}{title}{scope} · {len(targets)} 个（隐藏 {hidden}）",
                          state="normal" if batch else "disabled",
                          command=lambda b=batch:confirm_scope(b,quit_mode))
     popup(menu,"quit_all" if quit_mode else "all")
@@ -1416,7 +1513,7 @@ def confirm_scope(batch,quit_mode):
     resume_queue=bool(queue) and not plan.paused
     plan.pause(time.monotonic())
     stop_timer()
-    names="、".join(item[0].name for item in batch[:6])
+    names="、".join(item[0].display_name for item in batch[:6])
     if not messagebox.askokcancel("确认关闭范围",f"将关闭 {len(batch)} 个运行实例：{names}"+(" 等" if len(batch)>6 else "")+
             f"。\n可能中断任务。确认后有 3 秒撤销，执行时取消 {len(queue)} 个等待项。",parent=win):
         undo_close()
@@ -1447,7 +1544,7 @@ def undo_close():
 
 
 def close_targets(targets):
-    closing.update(card.id for card,_,_ in targets)
+    closing.update(card.run_id for card,_,_ in targets)
     close_results.clear()
     def step(index):
         if stopping:
@@ -1458,12 +1555,12 @@ def close_targets(targets):
             update_rows()
             return
         card,pid,started=targets[index]
-        ribbon(f"正在关闭 {index+1}/{len(targets)} · "+card.name)
+        ribbon(f"正在关闭 {index+1}/{len(targets)} · "+card.display_name)
         update_rows()
         def finished(error=None):
-            closing.discard(card.id)
+            closing.discard(card.run_id)
             scan(True)
-            label=card.name+" · "+(friendly(error) if error else "已退出")
+            label=card.display_name+" · "+(friendly(error) if error else "已退出")
             close_results.append(label)
             status(label,bool(error))
             step(index+1)
@@ -1473,7 +1570,7 @@ def close_targets(targets):
 
 def close_one(card,pid):
     if permit(card)[1] and active.get(card.root)==pid:
-        if messagebox.askokcancel("关闭实例",f"确认退出 {card.name}？未完成的任务可能中断。",parent=win):
+        if messagebox.askokcancel("关闭实例",f"确认退出 {card.display_name}？未完成的任务可能中断。",parent=win):
             stop_timer()
             close_targets([(card,pid,getattr(runtimes.get(card.root),"started",None))])
     else:
@@ -1592,7 +1689,7 @@ def tab_focus(e):
         if not target.winfo_viewable():
             continue
         # Raised drawers cover the connection fields without unmapping them.
-        if hasattr(box,"board") and box.board.opened and target.master in box.board.groups.values():
+        if hasattr(box,"board") and box.board.opened and (target.master in box.board.groups.values() or target is box.key_button):
             continue
         if not sheet or str(target).startswith((str(sheet)+".",str(strip)+".",str(shoulder)+".")):
             target.focus_set()
@@ -1707,7 +1804,7 @@ def show_notice():
 def slot_hint(key):
     if key in rows:
         card=rows[key]
-        hint(f"{card.name}    ·    {card.host}    ·    {card.model}")
+        hint(f"{card.display_name}    ·    {card.host}    ·    {card.model}")
     else:
         hint({NEW:"新建实例    Ctrl+N",SEARCH:"返回工作台    Esc" if overview else "搜索与批量管理    Ctrl+K",
               OPTIONS:"实例选项    Ctrl+3",
@@ -1720,7 +1817,7 @@ def sync_console(step=0):
     card=rows.get(current_id)
     row=next((r for r in home.data if r[0].id==current_id),None)
     pid,state=row[2:] if row else (None,"新建")
-    title=card.name if card else "Co-exdoC"
+    title=card.display_name if card else "Co-exdoC"
     if sheet and sheet is editor_box:
         title,state,pid="复制为新实例" if sheet.duplicate else "新建实例","草稿",None
     elif sheet:
@@ -1812,7 +1909,8 @@ def show_profile(focus=None,manual=False,step=0,settle_ms=0):
     ident=focus if focus in rows else current_id if current_id in rows else next(iter(rows),None)
     card=rows.get(ident)
     rev=card.revision if card else 0
-    if (box.active or box.loading) and box.profile_id==ident and box.revision==rev and not manual:
+    key_id=card.key_id if card else ""
+    if (box.active or box.loading) and box.profile_id==ident and box.revision==rev and box.key_id==key_id and not manual:
         return
     if box.active and box.dirty():
         status("已保留未保存的草稿。按 Esc 可放弃草稿并重新读取本地配置。",True)
@@ -1826,7 +1924,7 @@ def show_profile(focus=None,manual=False,step=0,settle_ms=0):
         box.dismiss()
         if box.board.opened:
             box.board.close()
-    box.profile_id,box.revision=ident,rev
+    box.profile_id,box.revision,box.key_id=ident,rev,key_id
     box.loading=True
     # The dial moves on every detent. Keep the previous editor inert and
     # skip database reads and DPAPI decryption for intermediate profiles.

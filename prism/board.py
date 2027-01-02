@@ -39,6 +39,8 @@ class Board(Surface):
         self.silk_size=self.model_count=None
         self.slide=self.pending=None
         self.opened=False
+        self.has_keys=False
+        self.key_name=""
         self.stage,self.pid="新建",None
         self.started=self.finished=-10.
         self.focused=-1
@@ -169,6 +171,12 @@ class Board(Surface):
         info=self.stage+(f"    PID {self.pid}" if self.pid else "")
         self.itemconfigure(self.pid_item,text=ui.fit(info,font(12,True),px(self.w*.165)),fill=color)
 
+    def keys_visible(self,visible,name):
+        if (self.has_keys,self.key_name)!=(visible,name):
+            self.has_keys,self.key_name=visible,name
+            self.silk_size=None
+            self.schedule()
+
     def scan(self,complete=False):
         if complete:
             self.finished=time.monotonic()
@@ -208,9 +216,21 @@ class Board(Surface):
             center=self.sy+i*self.gap
             x=w*.376
             side=66 if inline else 0
-            text(x,center if inline else center-28,caption,13,ui.INK,True)
-            if key=="key" and not inline:
-                text(w*.672,center-27,"Windows 加密",11,ui.MUTED if ui.DARK else "#30435b",False,"e")
+            if key=="key" and self.key_name:
+                caption=ui.fit("API Key  ·  "+self.key_name,font(13,True),px(.296*w-100))
+            if key!="key" or not (inline and self.has_keys):
+                text(x,center if inline else center-28,caption,13,ui.INK,True)
+            if key=="key":
+                if self.has_keys:
+                    if inline:
+                        self.box.key_button.place(x=px(x),y=px(center),width=px(62),height=px(30),anchor="w")
+                    else:
+                        self.box.key_button.place(x=px(w*.672),y=px(center-min(31,self.gap/2)),
+                                                  height=px(min(30,self.gap-30)),anchor="e")
+                else:
+                    self.box.key_button.place_forget()
+                    if not inline:
+                        text(w*.672,center-27,"Windows 加密",11,ui.MUTED if ui.DARK else "#30435b",False,"e")
             self.groups[key].place(x=px(x+side+5),y=px(center-14),width=px(.296*w-side-10),height=px(28))
 
     def layout(self,e=None):
