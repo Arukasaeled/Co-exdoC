@@ -512,6 +512,18 @@ class Console(AppTest):
         self.g["search_profiles"]()
         self.spin(60)
         self.assertGreater(home.maximum,0)
+        home.show_rows(.1)
+        key="launch"+self.ids[1]
+        x,y,w,h,_=home.actions[key]
+        with patch.object(home,"render",wraps=home.render) as rebuilt:
+            home.show_rows(.4)
+            rebuilt.assert_not_called()
+        moved=home.actions[key][1]
+        self.assertAlmostEqual(y-moved,.3*home.row_height,delta=1)
+        point=tk.Event()
+        point.x,point.y=ui.px(x+w/2),ui.px(moved+h/2)
+        self.assertEqual(home.hit(point),key)
+        home.show_rows(0)
         home.glide(1)
         home.glide(1)
         home.glide(1)

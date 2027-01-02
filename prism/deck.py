@@ -272,7 +272,7 @@ class Deck(RowGlide,tk.Canvas):
             self.rebound_job=self.after(42,self.lift_key)
         self.highlight(key)
 
-    def filter(self,reset=False):
+    def filter(self,reset=False,*,paint=True):
         if reset:
             self.cancel_glide()
             self.offset=0
@@ -291,14 +291,14 @@ class Deck(RowGlide,tk.Canvas):
             return bool(row[2] or self.key_counts.get(row[0].id))
         self.counts=(len(results),sum(running(r) for r in results),sum(r[3]=="未启动" and not running(r) for r in results))
         self.visible=[r for r in results if self.index==0 or (running(r) if self.index==1 else r[3]=="未启动" and not running(r))]
-        if self.last_size:
+        if self.last_size and paint:
             self.render()
 
-    def update_data(self,data,batch,available,exit_title,exit_enabled):
+    def update_data(self,data,batch,available,exit_title,exit_enabled,*,paint=True):
         self.data=data
         self.batch,self.available=batch,available
         self.exit_title,self.exit_enabled=("批量关闭" if exit_title=="全部关闭" else exit_title),exit_enabled
-        self.filter()
+        self.filter(paint=paint)
 
     def notice(self,message,bad=False):
         self.message,self.bad=message,bad
@@ -362,9 +362,8 @@ class Deck(RowGlide,tk.Canvas):
         if self.maximum:
             self.track=room
             self.grip=max(24,self.track*self.capacity/len(self.visible))
-            top=ROWS+(self.track-self.grip)*self.offset/self.maximum
-            self.image(w-34,top,ui.svg(5,round(self.grip),ui.rounded(5,round(self.grip),2,c["rim"])),"n")
-            self.target("scroll",w-44,top,19,self.grip,None)
+            self.scroll_thumb=self.image(w-34,ROWS,ui.svg(5,round(self.grip),ui.rounded(5,round(self.grip),2,c["rim"])),"n")
+            self.move_thumb()
         first=int(self.offset)
         fraction=self.offset-first
         shift=px(fraction*unit)
@@ -544,13 +543,32 @@ class Deck(RowGlide,tk.Canvas):
         self.cancel_glide()
         self.show_rows(round(self.offset+amount))
 
+    def move_thumb(self):
+        top=ROWS+(self.track-self.grip)*self.offset/self.maximum
+        self.coords(self.scroll_thumb,px(self.w-34),px(top))
+        self.target("scroll",self.w-44,top,19,self.grip,None)
+
     def show_rows(self,position):
         pos=min(self.maximum,max(0,position))
-        if pos%1 and int(pos)==int(self.offset) and px((pos%1)*self.row_height)==self.row_shift:
-            return
         if pos!=self.offset:
+            # Between two row boundaries the exact same items stay visible.
+            # Move their paint and click targets in lockstep. A crossing, a
+            # new filter or a settled list still receives a full layout.
+            moving=pos%1 and self.offset%1 and int(pos)==int(self.offset) and not self.wipe
             self.offset=pos
-            self.render()
+            if moving:
+                shift=px((pos%1)*self.row_height)
+                dy=self.row_shift-shift
+                if not dy:
+                    return
+                self.row_shift=shift
+                tk.Canvas.move(self,"rows",0,dy)
+                for key,(x,y,w,h,action) in self.actions.items():
+                    if key.startswith(("edit","more","launch")):
+                        self.actions[key]=(x,y+dy/ui.SCALE,w,h,action)
+                self.move_thumb()
+            else:
+                self.render()
             if self.hover_point and not self.scroll_drag:
                 self.update_hover(self.hover_point)
 

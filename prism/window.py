@@ -173,8 +173,11 @@ class Shell:
             return True
         return False
 
-    def update(self,data,current,step=0):
+    def update(self,data,current,step=0,*,action=None):
         self.scene.select(data,current,step)
+        if self.size and action is not None:
+            (w,h),scale=self.size
+            self.scene.action_target(w/scale,h/scale,action)
         if step and self.scene.dial[2]:
             self.scene.strike(self.scene.dial[:2],.66)
         self.redraw(paced=not step)

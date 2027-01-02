@@ -123,7 +123,8 @@ def update_rows():
     home.permissions={card.id:permit(card) for card in rows.values()}
     home.key_counts={c.id:sum(t.root in active for t in c.targets()) for c in rows.values() if c.key_names}
     home.update_data(data,bool(queue) and not (exit_timer or closing),not (pending or scan_stale or closing or exit_timer) and any(row[-1]=="未启动" for row in data),
-                     exit_title,not scan_stale and not pending and not closing and (bool(exit_timer) or any(row[2] for row in data) or any(home.key_counts.values())))
+                     exit_title,not scan_stale and not pending and not closing and (bool(exit_timer) or any(row[2] for row in data) or any(home.key_counts.values())),
+                     paint=overview)
     if isinstance(inspector,KeyPanel):
         inspector.refresh()
 
@@ -1843,7 +1844,7 @@ def sync_console(step=0):
             workspace.fire.pack(side="right",padx=px(7),before=workspace.submit)
     show_notice()
     if shell:
-        shell.update(home.data,current_id,step)
+        shell.update(home.data,current_id,step,action=key_mode())
 
 
 def redraw_client():
@@ -1930,7 +1931,7 @@ def show_profile(focus=None,manual=False,step=0,settle_ms=0):
     # skip database reads and DPAPI decryption for intermediate profiles.
     if step:
         box.board.state("切换中",None)
-        shell.update(home.data,ident,step)
+        shell.update(home.data,ident,step,action=4)
     else:
         sync_console()
     def populate(data,revision):

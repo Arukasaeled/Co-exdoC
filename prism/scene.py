@@ -238,6 +238,16 @@ class Scene:
         cx,cy,r=self.dial
         return (cx-x)**2+(cy-y)**2 < r*r
 
+    def action_target(self,width,height,action):
+        # The async editor can unlock between frames. Keep its central start
+        # button in sync with the native controls even while a frame is pending.
+        if self.hits and self.hits[0][0] is ACTION:
+            if action==4:
+                self.hits.pop(0)
+        elif action!=4:
+            x,y,r=primary_key(width,height)
+            self.hits.insert(0,(ACTION,x,y,r,r))
+
     def hit(self,x,y):
         for key,cx,cy,rx,ry in self.hits:
             if abs(y-cy)<ry and abs(x-cx)<rx:
@@ -304,8 +314,7 @@ class Scene:
                 self.levels[key]=pair
             return pair
         kx,ky,kr=primary_key(width,height)
-        if action!=4:
-            self.hits.append((ACTION,kx,ky,kr,kr))
+        self.action_target(width,height,action)
         # Auxiliary switch mode is -1 locked, 0 available or 1 latched.
         caps=[]
         for key,x,y,mode in ((OPTIONS,.387,.814,contact[4]),(SEARCH,.616,.803,contact[5])):

@@ -17,6 +17,15 @@ HARDWARE, WARP = 1, 5
 DO_NOT_WAIT = 0x100000
 STILL_DRAWING = 0x887A000A
 
+# Drivers usually pad staging rows. Copy them into the tightly packed DIB in
+# one native call instead of crossing the Python boundary per scanline.
+try:
+    copy_rows = C.WinDLL("mfplat.dll",winmode=0x800).MFCopyImage  # System32
+    copy_rows.argtypes = (P,C.c_long,P,C.c_long,U,U)
+    copy_rows.restype = C.c_long
+except (OSError,AttributeError):
+    copy_rows = None  # Windows N without the Media Feature Pack
+
 
 def method(obj, index, *args, result=None):
     vtable = C.cast(obj, C.POINTER(C.POINTER(P))).contents
@@ -99,6 +108,14 @@ class Painter:
         checked(hr, "D3D11CreateDevice")
         self.software = driver == WARP
         self.objects.extend([self.device, self.ctx])
+        # These vtable entries remain valid for this device context's lifetime.
+        self.update = method(self.ctx,48,P,U,P,P,U,U)
+        self.draw = method(self.ctx,13,U,U)
+        self.copy = method(self.ctx,47,P,P)
+        self.flush = method(self.ctx,111)
+        self.map = method(self.ctx,14,P,U,U,U,P,result=C.c_long)
+        self.unmap = method(self.ctx,15,P,U)
+        self.mapped = Mapped()
         for stage, slot, setter in [(b"vs", 12, 11), (b"ps", 15, 9)]:
             code = compile_shader(stage)
             shader = create(self.device, slot, "CreateShader", code, len(code), None)
@@ -114,13 +131,13 @@ class Painter:
         for slot,name in enumerate(materials,1):
             with Image.open(Path(__file__).parent.parent/"assets"/name) as image:
                 texture=self.shader_texture(slot,*image.size,RGBA8)
-                method(self.ctx,48,P,U,P,P,U,U)(self.ctx,texture,0,None,
+                self.update(self.ctx,texture,0,None,
                     image.convert("RGBA").tobytes(),4*image.width,0)
         # Signed Euclidean distance to Nocturne's 50% contour, in half-texels
         # biased by 24. Keep coverage in the unmodified RGBA chassis texture.
         with Image.open(Path(__file__).parent.parent/"assets/Contour.png") as contour:
             texture=self.shader_texture(8,*contour.size,R8)
-            method(self.ctx,48,P,U,P,P,U,U)(self.ctx,texture,0,None,
+            self.update(self.ctx,texture,0,None,
                 contour.tobytes(),contour.width,0)
         # Bilinear, clamp to edge, one mip level. Separate color, coverage and
         # metal lighting in the pixel shader so rotation never moves the cutout.
@@ -161,25 +178,23 @@ class Painter:
         if self.size != size:
             self.resize(w, h)
         ctx = self.ctx
-        update = method(ctx, 48, P, U, P, P, U, U)
         if self.atlas_key != atlas[0]:
-            update(ctx, self.glyphs, 0, None, atlas[1], LABEL_SIZE[0], 0)
+            self.update(ctx, self.glyphs, 0, None, atlas[1], LABEL_SIZE[0], 0)
             self.atlas_key = atlas[0]
-        update(ctx, self.params, 0, None, (F*256)(*values), 0, 0)
-        method(ctx, 13, U, U)(ctx, 3, 0)
-        method(ctx, 47, P, P)(ctx, self.staging, self.surface)
+        self.update(ctx, self.params, 0, None, (F*256)(*values), 0, 0)
+        self.draw(ctx, 3, 0)
+        self.copy(ctx, self.staging, self.surface)
         # A blocking Map submits queued commands implicitly. Explicitly submit
         # the batch when the desktop renderer will poll the staging texture.
         if flush:
-            method(ctx, 111)(ctx)
+            self.flush(ctx)
         self.pending = True
 
     def readback(self, dest, *, wait=True):
         w, h = self.size
         ctx = self.ctx
-        mapped = Mapped()
-        hr = method(ctx, 14, P, U, U, U, P, result=C.c_long)(
-            ctx, self.staging, 0, 1, 0 if wait else DO_NOT_WAIT, ref(mapped))
+        mapped = self.mapped
+        hr = self.map(ctx, self.staging, 0, 1, 0 if wait else DO_NOT_WAIT, ref(mapped))
         if not wait and (hr & 0xffffffff) == STILL_DRAWING:
             return False
         self.pending = False
@@ -187,11 +202,13 @@ class Painter:
         try:
             if mapped.pitch == 4*w:
                 C.memmove(dest, mapped.data, w*h*4)
+            elif copy_rows:
+                checked(copy_rows(dest,4*w,mapped.data,mapped.pitch,4*w,h),"MFCopyImage")
             else:
                 for y in range(h):
                     C.memmove(dest + y*w*4, mapped.data + y*mapped.pitch, w*4)
         finally:
-            method(ctx, 15, P, U)(ctx, self.staging, 0)
+            self.unmap(ctx, self.staging, 0)
         return True
 
     def render(self, size, values, atlas, dest):
