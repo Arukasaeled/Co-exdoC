@@ -22,9 +22,16 @@ class Console(AppTest):
         self.source.set_result((None,{"alpha":{}, "beta":{}, "gamma":{}}))
         self.ids=[direct.save_profile(sample(name)) for name in ("A","B","C")]
         self.g["refresh"]()
-        self.spin(220)
         self.box=self.g["workspace"]
         self.shell=self.g["shell"]
+        # The asynchronous profile read, native focus and first GPU frame can
+        # complete on different ticks, especially on a cold Windows desktop.
+        deadline=time.monotonic()+2
+        while not (self.box.ready and self.box.profile_id==self.ids[0] and "gamma" in self.box.shown
+                   and self.shell.scene.dial[2] and self.shell.scene.hit(*self.shell.scene.dial[:2])==self.ids[0]):
+            if time.monotonic()>=deadline:
+                self.fail("First profile and model list did not become interactive")
+            self.spin(20)
         self.assertEqual(self.box.profile_id,self.ids[0])
         self.assertEqual(self.box.values["key"].get(),"")
 
@@ -615,6 +622,8 @@ class Console(AppTest):
     def test_keyboard_default_and_save_from_button(self):
         choices=self.box.choices
         choices.focus_force()
+        self.spin(20)
+        self.assertEqual(self.w.focus_get(),choices)
         choices.focus("gamma")
         choices.event_generate("<Control-d>")
         self.assertEqual(self.box.values["model"].get(),"gamma")
