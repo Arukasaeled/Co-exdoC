@@ -5,7 +5,7 @@
 <p align="center"><strong>Run independent Codex desktop profiles side by side on Windows.</strong></p>
 <p align="center"><a href="https://github.com/Arukasaeled/Co-exdoC/releases/latest/download/Co-exdoC-Windows-x64.exe"><strong>Download for Windows x64</strong></a> · <a href="https://github.com/Arukasaeled/Co-exdoC/releases/latest">Release notes</a> · <a href="https://github.com/Arukasaeled/Co-exdoC/releases/download/v0.4.0/Co-exdoC-flow.mp4">Original video · 6 seconds</a> · <a href="README.md">简体中文</a></p>
 
-Use one installation of the Codex desktop app to run several profiles at once. Give each its own endpoint, API key, models and conversation history. Write code in one window while a second model reviews it in another. The preview uses sample data.
+Use one installation of Codex to run several desktop profiles at once. A profile can hold multiple API keys. Each key opens a separate window with its own conversations, so you can write code in one window and review it in another. The preview uses sample data.
 
 ## Quick start
 
@@ -32,15 +32,23 @@ Alternatively, extract the [ZIP archive](https://github.com/Arukasaeled/Co-exdoC
 | --- | --- |
 | [![Light theme](docs/screenshots/prism-light.png)](docs/screenshots/prism-light.png) | [![Connection settings and launch preview](docs/screenshots/prism-create.png)](docs/screenshots/prism-create.png) |
 
+## Run two keys in one profile
+
+Launch an existing profile, then click **多 Key → 新增 Key** beside the API key field. Enter an alias and a different key, click **保存并选用** to save and select it, then click **启动直连**. The first window stays open. Select a row in the panel to focus or close just that window.
+
+![Key panel with sample aliases, two running windows and one stopped key](docs/screenshots/prism-keys.png)
+
+Keys share the endpoint, extra headers and model settings. The primary key keeps the original conversations. Each additional key has a separate Codex home, SQLite database and Electron directory. The launcher selects the primary key again when it restarts. Use v0.5.0 or later for profiles with multiple keys.
+
 ## Using the launcher
 
 - Scroll over the left-side instance dial or click an adjacent slot to load its settings. Instance and model lists glide to a stop after a wheel burst. With focus on the workbench background, use the arrow keys to switch profiles and Enter to launch or focus. The **+** on the lower bezel creates a new profile.
 - Drag the rim or title to move the window. Drag the lower-right edge of the upper screen to resize it. Transparent areas pass clicks through to the desktop. The lens follows the pointer even outside the window. Turn off pointer lighting to disable this tracking. Minimizing the window pauses rendering. The launcher respects the Windows animation setting.
 - Scroll the profile overview and model list with the wheel or a precision touchpad. Scrolling slows to a stop on a whole row. Reverse direction to change course immediately or click to stop.
 - **新建实例** (`Ctrl+N`) creates a profile. Enter a name, HTTPS base URL and API key. Click **获取模型** to request the model list using the key and any extra headers. Search and select models in the library on the right. Click a star or press `Ctrl+D` in the list to set the default. You can also type a model ID manually. Click **创建实例** to save and **启动直连** to launch.
-- **更多 → 复制为新实例** duplicates the provider settings and starts with an empty conversation history. **编辑** changes settings for the next full launch. Save with `Ctrl+Enter`.
+- **更多 → 复制为新实例** copies the provider settings and only the selected key into a new profile with an empty conversation history. **编辑** changes settings for the next full launch. Save with `Ctrl+Enter`.
 - **会话预览** shows local questions and answers in groups of up to five turns. Older messages with no phase are labeled and may include progress updates. Select the text you want to transfer. No automatic sharing or history merging occurs.
-- **批量启动** and **批量关闭** let you choose the current results or all profiles. Check the hidden count before confirming. You have three seconds to undo a batch quit.
+- **批量启动** starts the selected key of each profile in scope. **批量关闭** covers all running keys of those profiles. Check the window count before confirming. You have three seconds to undo a batch quit.
 - Use F6 for the keyboard list, arrow keys to select a row and Shift+F10 for more actions. Archive a stopped profile from **更多** and restore it from **归档**.
 - Search with `Ctrl+K`, refresh with `F5`, or drag the shade on the [search screen](docs/screenshots/prism-search.png) to change themes with the mouse. `Ctrl+T` also toggles the theme.
 - **从 CC Switch 导入** is an optional read-only import. Existing local records are preserved. Neither CC Switch nor the default Codex window needs to stay open.

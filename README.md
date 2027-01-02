@@ -5,13 +5,13 @@
 <p align="center"><strong>在 Windows 上并排运行多个 Codex 桌面实例</strong></p>
 <p align="center"><a href="https://github.com/Arukasaeled/Co-exdoC/releases/latest/download/Co-exdoC-Windows-x64.exe"><strong>下载 Windows x64 免安装版</strong></a> · <a href="https://github.com/Arukasaeled/Co-exdoC/releases/latest">版本说明</a> · <a href="https://github.com/Arukasaeled/Co-exdoC/releases/download/v0.4.0/Co-exdoC-flow.mp4">原版视频 · 6 秒</a> · <a href="使用说明.md">使用说明</a> · <a href="README.en.md">English</a></p>
 
-只需安装一份官方 Codex 桌面版。给每个实例配置自己的 API 地址、密钥和默认模型，分别保存会话。一个窗口写代码，另一个窗口用不同的模型审查改动，两个窗口可以同时工作。
+只需安装一份官方 Codex 桌面版。一个实例可保存多个 API Key，每个 Key 都能单独启动、切回和关闭。用主 Key 写代码，再用「代码审查」打开另一个窗口，两边共用模型设置，各自保留会话。
 
 ## 从一个窗口开始
 
 1. 点左侧星盘的 **新建实例** 或直接在空白工作台填写名称、HTTPS Base URL 和 API Key，点 **获取模型**。在右侧模型库搜索、勾选模型，点星标指定默认模型，再点 **创建实例**。
 2. 点击 **启动直连**。首次运行可能需要完成桌面版的引导。原版主窗口可以保持关闭。
-3. 需要第二个工作区时，点 **更多 → 复制为新实例**。新实例沿用连接配置，使用空白会话库。换供应商时请填写新地址和密钥。
+3. 同一接口下用不同密钥时，点 **多 Key → 新增 Key**。需要另一套接口或模型设置时，点 **更多 → 复制为新实例**，副本只带入当前选中的密钥。
 4. 想让另一个实例了解之前的讨论，复制原会话的深度链接，在 **会话预览** 中预览并选取要带过去的文字。
 
 *顶部动图使用示例数据。关闭 Windows「动画效果」后，应用会停用持续动画。也可以查看[浅色主题](docs/screenshots/prism-light.png)。*
@@ -19,6 +19,14 @@
 | 深色主题 | 新建实例 |
 | --- | --- |
 | [![深色主题实机截图](docs/screenshots/prism-dark.png)](docs/screenshots/prism-dark.png) | [![连接设置与启动路径预览](docs/screenshots/prism-create.png)](docs/screenshots/prism-create.png) |
+
+## 同一个实例同时开两个 Key
+
+先启动已有实例，点 API Key 旁的 **多 Key**，填写新 Key 的别名和密钥，点 **保存并选用 → 启动直连**。主 Key 的窗口会继续运行。再次打开面板，选中任意一行即可切回或关闭对应窗口。
+
+![多 Key 面板，示例中的主 Key 和代码审查正在运行，文档尚未启动](docs/screenshots/prism-keys.png)
+
+顶栏显示当前选中的 Key。各 Key 共用接口、额外请求头和模型参数。旧实例的主 Key 沿用原会话目录。管理器重新打开时默认选中主 Key。详见[多 Key 操作与升级提示](使用说明.md#多-key-模式)。
 
 ## 按模型调参数
 
@@ -68,7 +76,7 @@ python build_windows.py
 | 切换实例 | 在机身左侧星盘上滚动，或点击相邻槽位。焦点位于工作台空白处时，用方向键切换，按 `Enter` 启动或切窗 |
 | 搜索与筛选 | 按 `Ctrl+K` 搜索实例名、模型或域名，按运行状态筛选。两份列表都支持惯性滚动，反向滚动立即换向，点击即可停住。[查看实例管理页](docs/screenshots/prism-search.png) |
 | 新建与编辑 | `Ctrl+N` 新建，`Ctrl+Enter` 保存。运行中的实例完全退出并重新启动后会应用新配置 |
-| 批量管理 | 选择当前结果或所有实例，预告数量与隐藏范围。批量关闭可在 3 秒内跨页撤销 |
+| 批量管理 | 批量启动按每个实例当前选中的 Key 执行。批量关闭覆盖所选实例下全部运行窗口，3 秒内可跨页撤销 |
 | 切换主题 | 点顶栏日月图标、按 `Ctrl+T` 或拖动搜索页的舷窗。下次启动沿用上次选择 |
 | 可选导入 | 只读导入 CC Switch 中兼容的 Codex 卡片，保留已有的本地编辑。日常运行无需打开 CC Switch |
 
@@ -91,7 +99,7 @@ Co-exdoC 是独立的社区项目，与 OpenAI 无隶属关系。官方客户端
 | 位置 | 用途 |
 | --- | --- |
 | `Co-exdoC.cmd`、`launcher.pyw` | Windows 启动入口。已装依赖时也可运行 `python -B launcher.pyw` |
-| `prism/` | Tk 工作台、模型库、搜索与肩键。`window.py` 处理单一分层窗口与输入，`scene.py` 计算槽位和动效，`scroll.py` 控制两份列表的惯性，`d3d.py` 加载外壳与电路着色器 |
+| `prism/` | Tk 工作台、模型库、搜索与肩键。`keys.py` 管理多个 Key，`window.py` 处理分层窗口与输入，`scene.py` 计算槽位和动效，`scroll.py` 控制惯性，`d3d.py` 加载外壳与电路着色器 |
 | `direct.py`、`codex.recipe.json`、`quit-instance.ps1` | 配置、加密、导入、启动配方和进程管理 |
 | `draft.py`、`operations.py`、`conversation.py` | 模型草稿、批量队列和本地会话预览 |
 | `assets/`、`docs/`、[使用说明](使用说明.md) | 图标、示例截图和操作指南 |
