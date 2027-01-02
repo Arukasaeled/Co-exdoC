@@ -2,11 +2,23 @@ import tkinter as tk
 import unittest
 from unittest.mock import Mock, patch
 from prism import deck
-from prism.scene import Scene
+from prism.scene import NEW, Scene
 from direct import Card
 
 
 class Motion(unittest.TestCase):
+    def test_dial_targets_follow_loaded_profiles_before_next_gpu_frame(self):
+        scene=Scene()
+        scene.frame((1450,816),1,"#0c1b38",True,True,True,[0,0,1100,365,86,65,0,0,-1,10,0,1],0)
+        x,y,r=scene.dial
+        self.assertIs(scene.hit(x,y),NEW)
+        scene.select([(Card("A","A"),0,None,"未启动")],"A")
+        self.assertEqual(scene.hit(x,y),"A")
+        self.assertIs(scene.hit(x,y+r*.556),NEW)
+        scene.select([],None)
+        self.assertIs(scene.hit(x,y),NEW)
+        self.assertIsNone(scene.hit(x,y+r*.556))
+
     def test_precision_scroll_reverses_without_a_second_timer_and_respects_reduced_motion(self):
         from prism.scroll import RowGlide
         rows=RowGlide()

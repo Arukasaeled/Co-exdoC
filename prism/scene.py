@@ -118,6 +118,7 @@ class Scene:
         self.animating=False
 
     def select(self,data,current,step=0):
+        rebuild=not step and (current!=self.current or data is not self.data)
         if current!=self.current:
             now=time.monotonic()
             if self.pull is not None and step:
@@ -137,6 +138,43 @@ class Scene:
             self.phase=now if step else -10.
             self.current=current
         self.data=data
+        # A click can arrive after an async refresh but before the next frame.
+        # In particular NEW moves off the hub when the first profile loads.
+        if rebuild and self.dial[2]:
+            self.hits=[hit for hit in self.hits if hit[0] in (ACTION,OPTIONS,SEARCH)]
+            self.hits.extend((key,x,y,half,self.dial[2]*.116)
+                             for key,_,x,y,half,_,alpha,_ in self.slots(self.displacement(time.monotonic()))
+                             if alpha>.35)
+
+    def slots(self,shift):
+        cx,cy,r=self.dial
+        if r:
+            cells=dict(detents(self.data,self.current))
+            count=len(self.data)
+            for j in range(-4,5):
+                pos=j+shift
+                if abs(pos)>=1.45 or not cells:
+                    continue
+                # With two profiles the spare label wraps behind the bezel.
+                # Keep the seam away from +/-1 so spring overshoot never flips
+                # a fully visible neighbour from below the hub to above it.
+                if count==1 and j:
+                    continue
+                alpha=min(1,(1.45-abs(pos))/.45)
+                if count==2:
+                    alpha=min(1,(pos+.82)/.24,(1.18-pos)/.14)
+                    if alpha<=0:
+                        continue
+                row=cells.get(j) or cells.get(j-count) or cells.get(j+count)
+                if not row:
+                    continue
+                card,_,pid,stage=row
+                kind=2 if stage=="待重启" else 1 if pid else 0
+                focus=max(0,1-abs(pos))
+                # The labels travel on the wheel's arc but remain upright.
+                yield (card.id,card.name,cx+r*(.034-.055*pos*pos),
+                      cy+r*.285*pos,r*(.55+.072*focus),kind,alpha,focus)
+            yield (NEW,"新建实例",cx,cy+(r*.556 if cells else 0),r*.398,3,1,0)
 
     def displacement(self,now):
         if self.pull is not None:
@@ -280,39 +318,12 @@ class Scene:
         cx,cy=px+dx,py+dy
         visible=signals[11] and not signals[10]
         self.dial=(cx,cy,r if visible else 0)
-        def place(key,label,x,y,half,kind,alpha,focus):
+        for key,label,x,y,half,kind,alpha,focus in self.slots(shift):
             if key is not None and alpha>.35:
                 self.hits.append((key,x,y,half,r*.116))
             geometry.extend((x,y,half,kind))
             cells_feedback.append((key,alpha,focus))
             labels.append(label)
-        if visible:
-            cells=dict(detents(self.data,self.current))
-            count=len(self.data)
-            for j in range(-4,5):
-                pos=j+shift
-                if abs(pos)>=1.45 or not cells:
-                    continue
-                # With two profiles the spare label wraps behind the bezel.
-                # Keep the seam away from +/-1 so spring overshoot never flips
-                # a fully visible neighbour from below the hub to above it.
-                if count==1 and j:
-                    continue
-                alpha=min(1,(1.45-abs(pos))/.45)
-                if count==2:
-                    alpha=min(1,(pos+.82)/.24,(1.18-pos)/.14)
-                    if alpha<=0:
-                        continue
-                row=cells.get(j) or cells.get(j-count) or cells.get(j+count)
-                if not row:
-                    continue
-                card,_,pid,stage=row
-                kind=2 if stage=="待重启" else 1 if pid else 0
-                focus=max(0,1-abs(pos))
-                # The labels travel on the wheel's arc but remain upright.
-                place(card.id,card.name,cx+r*(.034-.055*pos*pos),
-                      cy+r*.285*pos,r*(.55+.072*focus),kind,alpha,focus)
-            place(NEW,"新建实例",cx,cy+(r*.556 if cells else 0),r*.398,3,1,0)
         # The artwork can move underneath a stationary pointer. Resolve its
         # target from this frame before applying light to the individual keys.
         if self.pointer and self.on_surface and self.pull is None:
