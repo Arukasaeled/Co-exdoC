@@ -291,8 +291,14 @@ class Deck(RowGlide,tk.Canvas):
             return bool(row[2] or self.key_counts.get(row[0].id))
         self.counts=(len(results),sum(running(r) for r in results),sum(r[3]=="未启动" and not running(r) for r in results))
         self.visible=[r for r in results if self.index==0 or (running(r) if self.index==1 else r[3]=="未启动" and not running(r))]
-        if self.last_size and paint:
-            self.render()
+        if self.last_size:
+            if paint:
+                self.render()
+            else:
+                # Keyboard navigation and fractional wheel input also use
+                # the overview while the workbench covers its canvas.
+                self.maximum=max(0,len(self.visible)-self.capacity)
+                self.offset=min(self.maximum,self.offset)
 
     def update_data(self,data,batch,available,exit_title,exit_enabled,*,paint=True):
         self.data=data
