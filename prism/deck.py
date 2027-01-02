@@ -106,6 +106,7 @@ class Deck(RowGlide,tk.Canvas):
         self.search_hint=tk.Label(self.search,text=SEARCH_HINT,font=font(12),bd=0,padx=0,pady=0,cursor="xterm")
         self.search_hint.bind("<ButtonPress-1>",lambda _:self.search.focus_set())
         ui.watch(self,self.query,lambda *_:self.filter(True))
+        self.search.bind("<Map>",lambda _:self.search.focus_set())
         self.search.bind("<FocusOut>",lambda _:self.after_idle(self.hide_input))
         self.search.bind("<FocusIn>",lambda _:self.render())
         self.search.bind("<Escape>",self.escape)
@@ -529,7 +530,10 @@ class Deck(RowGlide,tk.Canvas):
 
     def focus_search(self):
         self.place_search()
-        self.search.focus_set()
+        # Ctrl+K can place both the canvas and the entry in the same tick.
+        # Windows only accepts focus after the entry has a mapped parent.
+        if self.search.winfo_ismapped():
+            self.search.focus_set()
         self.search.selection_range(0,"end")
         self.render()
 
